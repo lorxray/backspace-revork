@@ -1,7 +1,20 @@
+interface TauriScreenShareCapabilities {
+  readonly canRequestOwnAudioExclusion: boolean;
+}
+
 declare global {
   interface Window {
-    backspaceTauri?: Readonly<{ bundledWebClient: true }>;
+    backspaceTauri?: Readonly<{
+      bundledWebClient: true;
+      screenShare?: TauriScreenShareCapabilities;
+    }>;
   }
+}
+
+export function getTauriScreenShare(): TauriScreenShareCapabilities | null {
+  if (typeof window === 'undefined' || window.backspaceTauri?.bundledWebClient !== true) return null;
+  const capabilities = window.backspaceTauri.screenShare;
+  return typeof capabilities?.canRequestOwnAudioExclusion === 'boolean' ? capabilities : null;
 }
 
 export function isElectron(): boolean {

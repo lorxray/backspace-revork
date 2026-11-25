@@ -12,6 +12,11 @@ It packages the React client and opens it at the origin of the Backspace server
 selected in the picker. The Windows profile lives under
 `%LOCALAPPDATA%\com.backspace.desktop.rust`. Sign in once in the new profile.
 
+Screen sharing opens the Windows WebView2 picker. Turn on System audio in
+Backspace and check the audio option in the Windows picker when it is offered.
+Review the preview before starting the share. Windows and the selected
+source determine which audio options appear.
+
 The current port includes server selection, tray and window lifecycle, messaging,
-and the web client's LiveKit path. Electron-specific updates, global hotkeys,
-deep links and capture-source behavior need separate migration work.
+and the web client's LiveKit path. Electron-specific updates, global hotkeys
+and deep links need separate migration work.

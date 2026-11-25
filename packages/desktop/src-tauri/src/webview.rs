@@ -7,15 +7,17 @@ use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT, COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT,
     COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET,
     COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL, ICoreWebView2, ICoreWebView2_2,
-    ICoreWebView2_22, ICoreWebView2Environment, ICoreWebView2WebResourceResponse,
+    ICoreWebView2_20, ICoreWebView2_22, ICoreWebView2_27, ICoreWebView2Environment,
+    ICoreWebView2FrameInfo2, ICoreWebView2ScreenCaptureStartingEventArgs,
+    ICoreWebView2WebResourceResponse,
 };
 use webview2_com::{
     CallDevToolsProtocolMethodCompletedHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    ScreenCaptureStartingEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::{
-    Foundation::E_FAIL,
+    Foundation::{E_FAIL, E_NOINTERFACE},
     UI::{
         Shell::{SHCreateMemStream, ShellExecuteW},
         WindowsAndMessaging::SW_SHOWNORMAL,
@@ -41,7 +43,6 @@ impl InitialLoad {
 
 const INDEX_PATH: &str = "/index.html";
 const MARKER_PATH: &str = "/__backspace_native.js";
-const MARKER: &[u8] = b"Object.defineProperty(window, 'backspaceTauri', { value: Object.freeze({ bundledWebClient: true }) });";
 const MARKER_TAG: &str = "<head>\n<script src=\"/__backspace_native.js\"></script>";
 
 const CONTENT_SECURITY_POLICY: &str = concat!(
@@ -98,6 +99,67 @@ fn is_app_navigation(instance: &Url, target: &Url) -> bool {
         && target.username().is_empty()
         && target.password().is_none()
         && is_app_route(target.path())
+}
+
+fn desktop_marker(can_request_own_audio_exclusion: bool) -> String {
+    format!(
+        "Object.defineProperty(window, 'backspaceTauri', {{ value: Object.freeze({{ \
+         bundledWebClient: true, screenShare: Object.freeze({{ \
+         canRequestOwnAudioExclusion: {can_request_own_audio_exclusion} }}) }}) }});"
+    )
+}
+
+fn is_app_capture_source(instance: &Url, source: &Url, main_frame: u32, source_frame: u32) -> bool {
+    main_frame != 0 && source_frame == main_frame && is_app_navigation(instance, source)
+}
+
+fn screen_capture_allowed(
+    instance: &Url,
+    webview: &ICoreWebView2,
+    args: &ICoreWebView2ScreenCaptureStartingEventArgs,
+) -> Result<bool> {
+    // SAFETY: WebView2 supplies the sender and its frame data on the owning UI thread.
+    unsafe {
+        let frame = args.OriginalSourceFrameInfo()?;
+        let mut main_frame = 0;
+        webview
+            .cast::<ICoreWebView2_20>()?
+            .FrameId(&mut main_frame)?;
+        let mut source_frame = 0;
+        frame
+            .cast::<ICoreWebView2FrameInfo2>()?
+            .FrameId(&mut source_frame)?;
+        let mut source = PWSTR::null();
+        frame.Source(&mut source)?;
+        Ok(Url::parse(&take_pwstr(source))
+            .is_ok_and(|source| is_app_capture_source(instance, &source, main_frame, source_frame)))
+    }
+}
+
+fn install_screen_capture_policy(webview: &ICoreWebView2, instance: &Url) -> Result<()> {
+    let capture_api = match webview.cast::<ICoreWebView2_27>() {
+        Ok(capture_api) => capture_api,
+        Err(error) if error.code() == E_NOINTERFACE => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    let instance = instance.clone();
+    // SAFETY: This registers a callback on the owning WebView2 UI thread.
+    unsafe {
+        capture_api.add_ScreenCaptureStarting(
+            &ScreenCaptureStartingEventHandler::create(Box::new(move |sender, args| {
+                if let Some(args) = args {
+                    let allowed = sender.is_some_and(|sender| {
+                        screen_capture_allowed(&instance, &sender, &args).unwrap_or(false)
+                    });
+                    if !allowed {
+                        args.SetCancel(true)?;
+                    }
+                }
+                Ok(())
+            })),
+            &mut 0,
+        )
+    }
 }
 
 fn is_private_asset(path: &str) -> bool {
@@ -175,6 +237,7 @@ fn make_response(
         "Content-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
          X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\
          Referrer-Policy: strict-origin-when-cross-origin\r\n\
+         Permissions-Policy: display-capture=(self)\r\n\
          Content-Security-Policy: {CONTENT_SECURITY_POLICY}\r\n",
         bytes.len()
     ));
@@ -218,6 +281,8 @@ fn install_and_navigate(
         ));
     }
     let index = index.replacen("<head>", MARKER_TAG, 1).into_bytes();
+    let marker = desktop_marker(crate::system_audio::windows_own_playback_exclusion_is_possible());
+    install_screen_capture_policy(webview, &instance)?;
 
     // SAFETY: Called by Tauri's platform webview callback on the owning UI
     // thread. Event handlers and completion callbacks run in that same apartment.
@@ -380,7 +445,7 @@ fn install_and_navigate(
                             200,
                             "OK",
                             "text/javascript; charset=utf-8",
-                            MARKER,
+                            marker.as_bytes(),
                             head,
                         )?,
                         Route::Asset(path) => {
@@ -490,6 +555,28 @@ pub(crate) async fn load_instance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_requires_the_main_frame_on_a_packaged_app_route() {
+        let instance = Url::parse("https://backspace.invalid").unwrap();
+        let channel = instance.join("/channels/@me").unwrap();
+        assert!(is_app_capture_source(&instance, &channel, 12, 12));
+        assert!(!is_app_capture_source(&instance, &channel, 0, 0));
+        assert!(!is_app_capture_source(&instance, &channel, 12, 14));
+        let api = instance.join("/api/health").unwrap();
+        assert!(!is_app_capture_source(&instance, &api, 12, 12));
+        let foreign = Url::parse("https://peer.invalid/channels/@me").unwrap();
+        assert!(!is_app_capture_source(&instance, &foreign, 12, 12));
+    }
+
+    #[test]
+    fn desktop_marker_exposes_only_an_immutable_capture_hint() {
+        for value in [false, true] {
+            let marker = desktop_marker(value);
+            assert!(marker.contains("screenShare: Object.freeze("));
+            assert!(marker.contains(&format!("canRequestOwnAudioExclusion: {value}")));
+        }
+    }
 
     #[test]
     fn packaged_assets_and_api_stay_on_the_instance_origin() {

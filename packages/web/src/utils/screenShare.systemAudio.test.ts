@@ -39,6 +39,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  delete window.backspaceTauri;
   vi.restoreAllMocks();
 });
 
@@ -82,5 +83,43 @@ describe('stageScreenCapture with an app-excluded system-audio source', () => {
     await stageScreenCapture();
     expect(source.acquireAppExcludedSystemAudio).not.toHaveBeenCalled();
     expect(getDisplayMedia).toHaveBeenCalledWith(expect.objectContaining({ audio: false }));
+  });
+});
+
+describe('stageScreenCapture with the Windows WebView2 picker', () => {
+  it.each([true, false])('asks for system output and honours the own-audio support flag (%s)', async (canRequestOwnAudioExclusion) => {
+    window.backspaceTauri = { bundledWebClient: true, screenShare: { canRequestOwnAudioExclusion } };
+    const { stream } = fakeStream();
+    const getDisplayMedia = stubDisplayMedia(async () => stream);
+
+    expect(await stageScreenCapture()).toBe(stream);
+    expect(getDisplayMedia).toHaveBeenCalledExactlyOnceWith({
+      video: expect.any(Object),
+      audio: {
+        ...(canRequestOwnAudioExclusion ? { restrictOwnAudio: true } : {}),
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: 2,
+      },
+      systemAudio: 'include',
+      windowAudio: 'system',
+    });
+    expect(source.acquireAppExcludedSystemAudio).not.toHaveBeenCalled();
+  });
+
+  it('excludes audio for either kind of source when System Audio is off', async () => {
+    window.backspaceTauri = { bundledWebClient: true, screenShare: { canRequestOwnAudioExclusion: true } };
+    useVoiceStore.getState().setScreenShareConfig({ shareAudio: false });
+    const { stream } = fakeStream();
+    const getDisplayMedia = stubDisplayMedia(async () => stream);
+
+    await stageScreenCapture();
+    expect(getDisplayMedia).toHaveBeenCalledExactlyOnceWith({
+      video: expect.any(Object),
+      audio: false,
+      systemAudio: 'exclude',
+      windowAudio: 'exclude',
+    });
   });
 });

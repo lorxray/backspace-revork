@@ -23,6 +23,7 @@ use tauri::{
     reason = "AppImage functions are replayed in the source bridge"
 )]
 mod autolaunch;
+mod system_audio;
 mod webview;
 
 const PICKER: &str = "picker";

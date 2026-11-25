@@ -1,0 +1,257 @@
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"﻿bomab"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"a:b:chello world"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"emoji 👍🏽 mixtrailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"éstraße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"./x/**/*.json{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"abc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"key_name-1"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"a:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"a:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"a..b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"İstanbul"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"İstanbul"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"HELLOé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"a..b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"ünïcödéa"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"key_name-1"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"key_name-1"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"./x/**/*.json"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","x"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"﻿bom.leading"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"abc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"key_name-1a"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"  padded  ﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"abns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"abHello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"HELLO"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"a..b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a..b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ΣΊΣΥΦΟΣ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"a😀b😀ca.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x",""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"a:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x",":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"ab"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"tab\tseparated"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},".leading"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"a"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"ab"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"a😀b😀c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"./x/**/*.json"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"abc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","ΣΊΣΥΦΟΣ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"abcns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"hello world"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"😀line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"İstanbul"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"abtab\tseparated"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"tab\tseparated"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"ünïcödéa:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"ΣΊΣΥΦΟΣa.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"{name} has {count} itemshello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"ünïcödésrc/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"a.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","a:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"abc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"İstanbul"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"hello world"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],":"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"./x/**/*.json"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"trailing.a"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"hello world"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"İstanbul{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"{name} has {count} items"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"emoji 👍🏽 mixline1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],":hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"hello worldkey_name-1"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"日本語のテキスト"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"日本語のテキスト:"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"abcHello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"a.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"😀  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["d","ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"a:b:c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,":é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ünïcödéünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","tab\tseparated"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"a😀b😀c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"a.b.c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,".leading"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"日本語のテキスト"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"a😀b😀c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"ΣΊΣΥΦΟΣ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"HELLO"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"./x/**/*.json"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"key_name-1"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"日本語のテキスト"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"tab\tseparated"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"ΣΊΣΥΦΟΣhello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"abc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"ünïcödé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"HELLO"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"abé"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["a","straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"  padded  hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"日本語のテキスト"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"straße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"{name} has {count} itemsa😀b😀c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ns:key.path"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"a:b:cstraße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"Hello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"İstanbulHello World"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a:b:chello world"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"a..bline1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"ΣΊΣΥΦΟΣ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"  padded    padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[0,"./x/**/*.jsona..b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{},"a😀b😀c"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[[],"./x/**/*.json"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"trailing.hello"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"line1\nline2"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"emoji 👍🏽 mix"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"😀"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[true,"trailing."],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[null,"src/a/b.ts"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"tab\tseparatedstraße"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["x","HELLO"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[["a",1],"key_name-1  padded  "],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":{"b":"c"}},"a"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"héllo wörld"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"👍🏽 thumbs"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"日本語"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"é"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"İstanbul"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ılık ırmak"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"👨‍👩‍👧 family"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a😀b"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"﻿bom"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a²b x½ y①"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"aⅠb Ⅻ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a𐐀b 𝐀bc"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"कि ٣٤"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"Iı İi"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"K K k"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ſ s S"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"x‍y 👨‍👩‍👧"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"a b c　d"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"١٢٣ ٤٥"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"𝟘𝟙 ²³"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"snake_case foo-bar o'neil"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ǅungla Ǆ"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"one\r\ntwo threefour"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"café café"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":[{"a":"b"},"ΣΑΣ σας ς"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.21999"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["win32","﻿ 10.0.22000+winrelease\n"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.22000"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10..22621"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.0"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.0000022000.0"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.123456789012345678901234567890123456789012345678901234567890"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["win32","１０.０.２２０００"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14.1.999"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14.2beta"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14."],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["linux",""],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.22000"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.26100"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.19045"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.17763"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["win32","10.0.20348"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14.2"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14.2.1"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","15.0"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","26.1"],"ok":"excluded"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","13.0"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","13.6.4"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","14.1.2"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","12.7.6"],"ok":"unavailable"}
+{"fn":"ownAudioInSystemAudio","args":["linux","6.8.0-45-generic"],"ok":"included"}
+{"fn":"ownAudioInSystemAudio","args":["win32",""],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["win32","Windows"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["darwin","garbage"],"ok":"unknown"}
+{"fn":"ownAudioInSystemAudio","args":["freebsd","14.0"],"ok":"unknown"}
