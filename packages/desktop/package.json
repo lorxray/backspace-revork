@@ -14,6 +14,8 @@
   "scripts": {
     "build:ts": "tsc && node scripts/buildMicrophoneGatePreload.cjs && node scripts/buildPortableUpdaterHelper.cjs",
     "build:web-client": "node scripts/webClientBundle.cjs",
+    "build:tauri:assets": "pnpm run build:web-client && node scripts/stageTauriAssets.cjs",
+    "build:tauri": "pnpm run build:tauri:assets && cargo build --locked --release --manifest-path src-tauri/Cargo.toml",
     "dev": "pnpm run build:ts && pnpm run build:web-client && electron .",
     "build": "pnpm run build:ts && electron-builder",
     "build:portable": "pnpm run build:ts && corepack enable --install-directory node_modules/.bin pnpm && electron-builder --win portable --x64 --publish never",

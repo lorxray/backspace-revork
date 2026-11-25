@@ -1,0 +1,17 @@
+{"fn":"deriveStartMinimizedFromArgs","args":[["--hidden"]]}
+{"fn":"deriveStartMinimizedFromArgs","args":[["--foo","--hidden","--bar"]]}
+{"fn":"deriveStartMinimizedFromArgs","args":[[]]}
+{"fn":"deriveStartMinimizedFromArgs","args":[["--other"]]}
+{"fn":"deriveStartMinimizedFromArgs","args":[{"$undefined":true}]}
+{"fn":"parseExecPathFromDesktopFile","args":["[Desktop Entry]\nType=Application\nName=Backspace\nExec=/opt/Backspace/backspace --hidden\nX-GNOME-Autostart-enabled=true"]}
+{"fn":"parseExecPathFromDesktopFile","args":["Exec=\"/home/user/Apps/Backspace 1.0.AppImage\" --hidden\n"]}
+{"fn":"parseExecPathFromDesktopFile","args":["[Desktop Entry]\nName=X\n"]}
+{"fn":"parseExecPathFromDesktopFile","args":["#Exec=/wrong\nExec=/right\n"]}
+{"fn":"parseExecPathFromDesktopFile","args":[""]}
+{"fn":"parseExecPathFromDesktopFile","args":["Exec=\"\"\n"]}
+{"fn":"parseExecPathFromDesktopFile","args":["[Desktop Entry]\r\nExec=/opt/Backspace/backspace --hidden\r\n"]}
+{"fn":"shouldReapplyAppImage","args":["/home/u/Backspace-2.0.AppImage","/home/u/Backspace-1.0.AppImage"]}
+{"fn":"shouldReapplyAppImage","args":["/home/u/Backspace-2.0.AppImage","/home/u/Backspace-2.0.AppImage"]}
+{"fn":"shouldReapplyAppImage","args":["/home/u/Backspace.AppImage",null]}
+{"fn":"shouldReapplyAppImage","args":[null,"/anything"]}
+{"fn":"shouldReapplyAppImage","args":[null,null]}

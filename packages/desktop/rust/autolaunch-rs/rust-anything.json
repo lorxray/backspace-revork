@@ -1,0 +1,72 @@
+{
+  "schema": "rust-anything/bridge@1",
+  "root": ".",
+  "unit": "src/autoLaunch.ts",
+  "language": "ts",
+  "kind": "napi",
+  "crate_name": "autolaunch-rs",
+  "exports": [
+    {
+      "name": "deriveStartMinimizedFromArgs",
+      "file": "src/autoLaunch.ts",
+      "line": 1,
+      "params": [
+        {
+          "name": "args",
+          "ts_type": "string[] | undefined",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "parseExecPathFromDesktopFile",
+      "file": "src/autoLaunch.ts",
+      "line": 15,
+      "params": [
+        {
+          "name": "content",
+          "ts_type": "string",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "string | null",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    },
+    {
+      "name": "shouldReapplyAppImage",
+      "file": "src/autoLaunch.ts",
+      "line": 45,
+      "params": [
+        {
+          "name": "currentAppImagePath",
+          "ts_type": "string | null",
+          "optional": false,
+          "rest": false
+        },
+        {
+          "name": "recordedExecPath",
+          "ts_type": "string | null",
+          "optional": false,
+          "rest": false
+        }
+      ],
+      "returns": "boolean",
+      "is_async": false,
+      "is_generator": false,
+      "type_params": [],
+      "uses_instanceof": false
+    }
+  ],
+  "classes": [],
+  "js_only": []
+}
