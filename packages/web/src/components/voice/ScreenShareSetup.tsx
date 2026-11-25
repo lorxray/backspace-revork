@@ -88,7 +88,8 @@ export function ScreenShareSetup() {
 
   const api = getElectronAPI();
   const electron = isElectron();
-  const tauri = getTauriScreenShare() !== null;
+  const tauriCapture = getTauriScreenShare();
+  const tauri = tauriCapture !== null;
 
   // Who picks: null until the desktop answered (or immediately 'app' where it can't be asked)
   const [pickerMode, setPickerMode] = useState<'app' | 'system' | null>(null);
@@ -499,7 +500,7 @@ export function ScreenShareSetup() {
   const audioNeedsRepick = !!staged && config.shareAudio && !stagedShareAudio
     && (tauri ? !stagedAudioTrack : !canAddScreenShareAudioLater(selectedId, pickerMode));
   const tauriAudioMissing = tauri && !!staged && config.shareAudio && !stagedAudioTrack;
-  const tauriOwnAudioExcluded = tauri && config.shareAudio
+  const tauriOwnAudioExcluded = tauriCapture?.canRequestOwnAudioExclusion === true && config.shareAudio
     && (stagedAudioTrack?.getSettings() as (MediaTrackSettings & { restrictOwnAudio?: boolean }) | undefined)?.restrictOwnAudio === true;
   const canStart = !!staged && !staging && !starting;
   const chooseHint = tauri || systemPicker
@@ -715,7 +716,7 @@ export function ScreenShareSetup() {
                       )}
                       {tauri && config.shareAudio && (
                         <div className="text-[13px] text-txt-tertiary max-w-md mt-1">
-                          {t('voice:screenPicker.windowsPickerAudioHint')}
+                          {t('voice:screenPicker.windowsPickerAudioHint')} {t('voice:streamSettings.systemAudioNote.windowsPickerMix')}
                         </div>
                       )}
                     </div>

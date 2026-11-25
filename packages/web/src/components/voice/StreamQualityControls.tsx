@@ -12,6 +12,7 @@ import { RESOLUTION_LABELS } from '@backspace/shared/src/constants';
 import i18n from '../../i18n';
 import { formatters } from '../../i18n/formatters';
 import { SYSTEM_AUDIO_NOTE_I18N_KEYS, systemAudioNote, useOwnAudioInSystemAudio } from '../../utils/systemAudioNote';
+import type { SystemAudioNote } from '../../utils/systemAudioNote';
 
 /**
  * The stream quality controls (resolution, frame rate, content mode, codec,
@@ -124,12 +125,15 @@ export function StreamQualityControls() {
   const config = useVoiceStore((s) => s.screenShareConfig);
   const setConfig = useVoiceStore((s) => s.setScreenShareConfig);
   const { origin: hostOrigin, limits } = useStreamHostLimits();
-  const desktopPlatform = getTauriScreenShare() ? 'win32' : isElectron() ? window.backspace?.platform : null;
+  const tauri = getTauriScreenShare() !== null;
+  const desktopPlatform = isElectron() ? window.backspace?.platform : null;
   const isScreenSharing = useVoiceStore((s) => s.isScreenSharing);
   const liveAudio = useVoiceStore((s) => s.screenShareAudio);
   const audioSwitch = systemAudioSwitch(isScreenSharing, liveAudio, config.shareAudio);
   const ownAudio = useOwnAudioInSystemAudio();
-  const audioNote = systemAudioNote(desktopPlatform ?? null, ownAudio, audioSwitch.checked);
+  const audioNote: SystemAudioNote | null = tauri
+    ? (audioSwitch.checked ? { key: 'windowsPickerMix', tone: 'warning' } : null)
+    : systemAudioNote(desktopPlatform ?? null, ownAudio, audioSwitch.checked);
 
   // Unknown limits (not yet fetched, or a host that cannot be asked) show the
   // same defaults the stream itself falls back to.

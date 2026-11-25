@@ -185,6 +185,7 @@
     "electronMacAudioNote": "macOS 13+ benötigt die Berechtigung für Bildschirm- und Systemaudioaufnahmen",
     "electronLinuxAudioNote": "Linux benötigt PulseAudio-Kompatibilität; Backspace-Audio kann ebenfalls aufgenommen werden",
     "systemAudioNote": {
+      "windowsPickerMix": "Der geteilte Systemton kann auch den Backspace-Anruf enthalten.",
       "excluded": "Zuschauer hören den Ton deines Computers, aber nicht den Sprachchat und kein anderes Backspace-Audio.",
       "excludedMac": "Zuschauer hören den Ton deines Macs, aber nicht den Sprachchat und kein anderes Backspace-Audio. macOS fragt nach der Berechtigung für Bildschirm- und Systemaudioaufnahmen.",
       "includedWindows": "Diese Windows-Version teilt den gesamten Ton, auch den Sprachchat: Zuschauer hören ihre eigene Stimme. Unter Windows 11 wird das eigene Audio von Backspace ausgelassen.",

@@ -16,6 +16,7 @@ Screen sharing opens the Windows WebView2 picker. Turn on System audio in
 Backspace and check the audio option in the Windows picker when it is offered.
 Review the preview before starting the share. Windows and the selected
 source determine which audio options appear.
+The shared system mix can include audio from the Backspace call.
 
 The current port includes server selection, tray and window lifecycle, messaging,
 and the web client's LiveKit path. Electron-specific updates, global hotkeys

@@ -455,14 +455,16 @@ function buildCaptureConstraints(config: ScreenShareConfig, opts: ScreenShareBui
   }
   return {
     video,
-    audio: config.shareAudio ? {
-      // The bundled host can report that Windows cannot exclude our own audio.
-      ...(tauri?.canRequestOwnAudioExclusion !== false ? { restrictOwnAudio: true } : {}),
+    // WebView2 can return video only with audio constraints even when the
+    // user enables audio in the Windows picker. Request its default track.
+    audio: !config.shareAudio ? false : tauri ? true : {
+      // @ts-ignore — restrictOwnAudio is not yet in all TS type definitions
+      restrictOwnAudio: true,
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
       channelCount: 2,
-    } : false,
+    },
     ...(tauri && {
       systemAudio: config.shareAudio ? 'include' : 'exclude',
       windowAudio: config.shareAudio ? 'system' : 'exclude',

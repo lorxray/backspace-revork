@@ -87,7 +87,7 @@ describe('stageScreenCapture with an app-excluded system-audio source', () => {
 });
 
 describe('stageScreenCapture with the Windows WebView2 picker', () => {
-  it.each([true, false])('asks for system output and honours the own-audio support flag (%s)', async (canRequestOwnAudioExclusion) => {
+  it.each([true, false])('requests the default Windows audio track (own-audio capability %s)', async (canRequestOwnAudioExclusion) => {
     window.backspaceTauri = { bundledWebClient: true, screenShare: { canRequestOwnAudioExclusion } };
     const { stream } = fakeStream();
     const getDisplayMedia = stubDisplayMedia(async () => stream);
@@ -95,13 +95,7 @@ describe('stageScreenCapture with the Windows WebView2 picker', () => {
     expect(await stageScreenCapture()).toBe(stream);
     expect(getDisplayMedia).toHaveBeenCalledExactlyOnceWith({
       video: expect.any(Object),
-      audio: {
-        ...(canRequestOwnAudioExclusion ? { restrictOwnAudio: true } : {}),
-        echoCancellation: false,
-        noiseSuppression: false,
-        autoGainControl: false,
-        channelCount: 2,
-      },
+      audio: true,
       systemAudio: 'include',
       windowAudio: 'system',
     });

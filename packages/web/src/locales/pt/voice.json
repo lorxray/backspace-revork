@@ -185,6 +185,7 @@
     "electronMacAudioNote": "O macOS 13+ exige a permissão de Gravação de Tela e Áudio do Sistema",
     "electronLinuxAudioNote": "O Linux exige compatibilidade com PulseAudio; o áudio do Backspace também pode ser capturado",
     "systemAudioNote": {
+      "windowsPickerMix": "O áudio do sistema compartilhado pode incluir o som da chamada no Backspace.",
       "excluded": "Os espectadores ouvem o som do seu computador, mas não o chat de voz nem outros áudios do Backspace.",
       "excludedMac": "Os espectadores ouvem o som do seu Mac, mas não o chat de voz nem outros áudios do Backspace. O macOS pede a permissão de Gravação de Tela e Áudio do Sistema.",
       "includedWindows": "Esta versão do Windows compartilha todo o som, inclusive o chat de voz: os espectadores vão ouvir a própria voz. No Windows 11, o áudio do próprio Backspace fica de fora.",
