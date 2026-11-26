@@ -8,6 +8,7 @@ import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -19,7 +20,7 @@ const uploads = path.join(scratch, 'uploads');
 const serverDir = path.join(root, 'packages/server');
 let server;
 let livekit;
-let livekitLog = '';
+const livekitLog = [];
 
 async function reservePort() {
   const probe = createServer();
@@ -61,8 +62,12 @@ async function startLiveKit(binary) {
     '--dev', '--bind', '127.0.0.1', '--node-ip', '127.0.0.1', '--config-body', config,
   ], { cwd: scratch, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [livekit.stdout, livekit.stderr]) {
-    stream.setEncoding('utf8');
-    stream.on('data', chunk => { livekitLog = (livekitLog + chunk).slice(-24000); });
+    createInterface({ input: stream }).on('line', line => {
+      const fields = line.split('\t');
+      if (fields.length < 5) return;
+      livekitLog.push(fields.slice(0, 5).join(' '));
+      if (livekitLog.length > 120) livekitLog.shift();
+    });
   }
   await once(livekit, 'spawn');
   await waitForHttp(livekit, 'http://127.0.0.1:' + port, 'LiveKit fixture');
@@ -162,6 +167,7 @@ try {
     method: 'POST',
     body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
   });
+  const mediaChannels = {};
   if (mediaUrl) {
     assert.ok(voiceChannel, 'fixture contains a voice channel');
     const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
@@ -170,6 +176,14 @@ try {
     await request(origin, '/api/spaces/' + spaceId + '/join', {
       method: 'POST', token: peer.token, body: { inviteCode },
     });
+    // Each WebRTC scenario gets its own room, so transport teardown from the
+    // previous scenario cannot disconnect the next participant with that identity.
+    for (const kind of ['AUDIO', 'CAMERA', 'SCREEN']) {
+      const channel = await request(origin, '/api/spaces/' + spaceId + '/channels', {
+        method: 'POST', token, body: { type: 'voice', name: 'native-test-' + kind.toLowerCase() },
+      });
+      mediaChannels['BACKSPACE_NATIVE_TEST_' + kind + '_CHANNEL'] = channel.id;
+    }
   }
   const cargo = spawn('cargo', [
     'test', '--locked', 'isolated_server_native_',
@@ -190,10 +204,11 @@ try {
       BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: mediaUrl ? voiceChannel.id : '',
       BACKSPACE_NATIVE_TEST_PEER_USERNAME: peerUsername,
       BACKSPACE_NATIVE_TEST_PEER_PASSWORD: peerPassword,
+      ...mediaChannels,
     },
   });
   const [code] = await once(cargo, 'exit');
-  if (code !== 0 && livekitLog) console.error(livekitLog.trimEnd());
+  if (code !== 0 && livekitLog.length) console.error(livekitLog.join('\n'));
   assert.equal(code, 0, 'native server integration test must pass');
 } finally {
   for (const child of [server, livekit]) {

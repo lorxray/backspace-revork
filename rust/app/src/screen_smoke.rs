@@ -188,10 +188,10 @@ async fn hear_tone(track: RemoteAudioTrack) {
     panic!("screen audio closed before delivering the synthetic tone");
 }
 
-async fn fixture_grants() -> (VoiceToken, VoiceToken) {
+async fn fixture_grants(channel_variable: &str) -> (VoiceToken, VoiceToken) {
     let origin = fixture("BACKSPACE_NATIVE_TEST_ORIGIN");
     assert!(origin.starts_with("http://127.0.0.1:"));
-    let channel = fixture("BACKSPACE_NATIVE_TEST_VOICE_CHANNEL");
+    let channel = fixture(channel_variable);
     let sender_username = fixture("BACKSPACE_NATIVE_TEST_USERNAME");
     let sender_password = fixture("BACKSPACE_NATIVE_TEST_PASSWORD");
     let viewer_username = fixture("BACKSPACE_NATIVE_TEST_PEER_USERNAME");
@@ -215,7 +215,7 @@ async fn fixture_grants() -> (VoiceToken, VoiceToken) {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the isolated Backspace and LiveKit fixtures"]
 async fn isolated_server_native_screen_video_and_audio_round_trip() {
-    let (sender, viewer) = fixture_grants().await;
+    let (sender, viewer) = fixture_grants("BACKSPACE_NATIVE_TEST_SCREEN_CHANNEL").await;
     let mut viewer_options = RoomOptions::default();
     viewer_options.auto_subscribe = false;
     time::timeout(Duration::from_secs(28), async {
@@ -244,14 +244,16 @@ async fn isolated_server_native_screen_video_and_audio_round_trip() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the isolated Backspace and LiveKit fixtures"]
 async fn isolated_server_native_camera_offer_and_video_round_trip() {
-    let (sender, viewer) = fixture_grants().await;
+    let (sender, viewer) = fixture_grants("BACKSPACE_NATIVE_TEST_CAMERA_CHANNEL").await;
     time::timeout(Duration::from_secs(28), async {
         let (sender, _) = Room::connect(sender.url.as_str(), &sender.token, RoomOptions::default())
             .await
             .expect("connect the camera publisher");
+        eprintln!("camera fixture: publisher connected");
         let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token)
             .await
             .expect("connect the actual native viewer");
+        eprintln!("camera fixture: viewer connected");
 
         assert!(camera_share::can_publish(&sender));
         let local = sender.local_participant();
@@ -275,6 +277,7 @@ async fn isolated_server_native_camera_offer_and_video_round_trip() {
                 .expect("camera offer notifications");
         }
         assert!(viewer.current_video().is_none());
+        eprintln!("camera fixture: viewer sees the offer");
         viewer.watch_video(Some(target.clone())).await;
         let receive_video = async {
             loop {
@@ -293,6 +296,7 @@ async fn isolated_server_native_camera_offer_and_video_round_trip() {
             _ = feed_video(source) => unreachable!("synthetic video is continuous"),
             _ = receive_video => {}
         }
+        eprintln!("camera fixture: viewer received the image");
         local
             .unpublish_track(&publication.sid())
             .await

@@ -111,7 +111,7 @@ async fn hear_tone(events: &mut UnboundedReceiver<RoomEvent>, expected: f64, oth
 async fn isolated_server_native_media_transmits_both_ways() {
     let origin = fixture("BACKSPACE_NATIVE_TEST_ORIGIN");
     assert!(origin.starts_with("http://127.0.0.1:"));
-    let channel = fixture("BACKSPACE_NATIVE_TEST_VOICE_CHANNEL");
+    let channel = fixture("BACKSPACE_NATIVE_TEST_AUDIO_CHANNEL");
     let a_username = fixture("BACKSPACE_NATIVE_TEST_USERNAME");
     let a_password = fixture("BACKSPACE_NATIVE_TEST_PASSWORD");
     let b_username = fixture("BACKSPACE_NATIVE_TEST_PEER_USERNAME");
