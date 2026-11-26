@@ -168,6 +168,7 @@ dependencies = [
  "url",
  "wasapi",
  "windows",
+ "windows-core",
  "windows-future",
  "winresource",
  "zeroize",

@@ -15,3 +15,8 @@ optional WASAPI audio through LiveKit. The local server test receives a
 generated image and a tone on their separate LiveKit tracks. Windows capture
 tests exercise a generated window and process-scoped audio. Selecting a real
 monitor through the app and sending its system audio still needs a manual run.
+
+Windows Media Foundation enumerates cameras without activating them. After
+the user selects one, the native client publishes a camera track to LiveKit.
+The two-client test checks the offer, decoded image, and removal of a
+synthetic camera track. Confirm capture with a physical camera manually.

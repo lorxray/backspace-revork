@@ -5,7 +5,7 @@ use tokio::{sync::watch, time::timeout};
 
 use crate::{
     api::{Api, Session},
-    voice::{self, CallEvent, ScreenOffer},
+    voice::{self, CallEvent, VideoOffer, VideoTarget},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,9 +32,9 @@ pub(crate) enum Event {
         preferences: Preferences,
         problem: Option<String>,
     },
-    Screens {
-        offers: Vec<ScreenOffer>,
-        current: Option<(String, RemoteVideoTrack)>,
+    Videos {
+        offers: Vec<VideoOffer>,
+        current: Option<(VideoTarget, RemoteVideoTrack)>,
     },
     PublishPermissionsChanged,
     Ended(Option<String>),
@@ -53,7 +53,7 @@ pub(crate) async fn run<F, Response>(
     session: Session,
     channel: String,
     mut control: watch::Receiver<Option<Preferences>>,
-    mut screens: watch::Receiver<Option<String>>,
+    mut videos: watch::Receiver<Option<VideoTarget>>,
     mut notify: F,
 ) where
     F: FnMut(Event) -> Response + Send,
@@ -88,8 +88,8 @@ pub(crate) async fn run<F, Response>(
     };
     let mut applied = Preferences::default();
     if !notify(Event::Connected(call.room())).await
-        || !notify(Event::Screens {
-            offers: call.screen_offers(),
+        || !notify(Event::Videos {
+            offers: call.video_offers(),
             current: None,
         })
         .await
@@ -99,15 +99,15 @@ pub(crate) async fn run<F, Response>(
     }
     let ended = loop {
         tokio::select! {
-            changed = screens.changed() => {
+            changed = videos.changed() => {
                 if changed.is_err() {
                     break None;
                 }
-                let selected = screens.borrow_and_update().clone();
-                call.watch_screen(selected).await;
-                if !notify(Event::Screens {
-                    offers: call.screen_offers(),
-                    current: call.current_screen(),
+                let selected = videos.borrow_and_update().clone();
+                call.watch_video(selected).await;
+                if !notify(Event::Videos {
+                    offers: call.video_offers(),
+                    current: call.current_video(),
                 }).await {
                     break None;
                 }
@@ -147,9 +147,9 @@ pub(crate) async fn run<F, Response>(
                 let event = match event {
                     Some(CallEvent::Reconnecting) => Event::Reconnecting,
                     Some(CallEvent::Reconnected) => Event::Reconnected,
-                    Some(CallEvent::ScreensChanged) => Event::Screens {
-                        offers: call.screen_offers(),
-                        current: call.current_screen(),
+                    Some(CallEvent::RemoteVideoChanged) => Event::Videos {
+                        offers: call.video_offers(),
+                        current: call.current_video(),
                     },
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
                     Some(CallEvent::Disconnected) | None => break Some("Соединение с голосовым каналом завершилось.".into()),

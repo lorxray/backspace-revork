@@ -24,6 +24,9 @@ monitor in Backspace. It uses Windows application loopback capture and excludes
 Backspace's own playback. Select a participant's available share to watch it.
 Stopping the share or leaving the voice channel stops capture.
 
+Choose a camera from the call panel to broadcast through LiveKit. In
+**Видео участников**, select a camera or screen to view it.
+
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
 login, pagination, message sending, receiving and logout.
@@ -33,8 +36,8 @@ node rust/app/scripts/server-smoke.mjs
 ```
 
 Pass `--livekit <path-to-livekit-server.exe>` to that script to test the
-voice channel lifecycle, bidirectional synthetic voice, and screen video and
-audio tracks. Use the Windows LiveKit 1.9.11 executable to match Backspace's
+voice channel lifecycle, bidirectional synthetic voice, screen video and
+audio, and camera tracks. Use the Windows LiveKit 1.9.11 executable to match Backspace's
 deployment. From the crate directory, run the Windows capture checks on an
 interactive desktop:
 

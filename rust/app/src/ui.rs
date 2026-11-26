@@ -4,6 +4,7 @@ use eframe::egui::{
     FontFamily, FontId, Frame, Key, KeyboardShortcut, Layout, Margin, Modifiers, RichText,
     ScrollArea, Stroke, TextEdit, TextStyle, Ui, vec2,
 };
+use livekit::prelude::TrackSource;
 
 use crate::{App, SharePhase, api::User};
 
@@ -211,8 +212,8 @@ fn chat_screen(ctx: &Context, app: &mut App) {
                 .inner_margin(Margin::symmetric(20, 12)),
         )
         .show(ctx, |ui| {
-            if app.watched_screen.is_some() {
-                screen_view(ui, app);
+            if app.watched_video.is_some() {
+                video_view(ui, app);
             } else {
                 history(ui, app);
             }
@@ -424,6 +425,7 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                 app.leave_voice();
             }
         });
+        app.camera_button(ui);
         let (text, enabled) = match app.share_phase {
             SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
             SharePhase::Selecting => ("Отменить выбор", true),
@@ -442,23 +444,29 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
             ui.label(RichText::new(status).color(DANGER).size(13.0));
         }
 
-        if !app.screen_offers.is_empty() {
+        if !app.video_offers.is_empty() {
             ui.separator();
-            ui.label(RichText::new("Демонстрации участников").size(12.0));
+            ui.label(RichText::new("Видео участников").size(12.0));
             let mut watch = None;
             ScrollArea::vertical()
-                .id_salt("screen-offers")
+                .id_salt("video-offers")
                 .max_height(105.0)
                 .show(ui, |ui| {
-                    for offer in &app.screen_offers {
-                        let selected = app.watched_screen.as_ref() == Some(&offer.identity);
-                        if nav_item(ui, &offer.name, selected, true).clicked() {
-                            watch = Some((!selected).then(|| offer.identity.clone()));
+                    for offer in &app.video_offers {
+                        let selected = app.watched_video.as_ref() == Some(&offer.target);
+                        let kind = if offer.target.source == TrackSource::Camera {
+                            "Камера"
+                        } else {
+                            "Экран"
+                        };
+                        let label = format!("{kind} · {}", offer.name);
+                        if nav_item(ui, &label, selected, true).clicked() {
+                            watch = Some((!selected).then(|| offer.target.clone()));
                         }
                     }
                 });
             if let Some(watch) = watch {
-                app.watch_screen(watch);
+                app.watch_video(watch);
             }
         }
     }
@@ -510,23 +518,23 @@ fn share_picker(ctx: &Context, app: &mut App) {
     }
 }
 
-fn screen_view(ui: &mut Ui, app: &mut App) {
+fn video_view(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
         let offer = app
-            .screen_offers
+            .video_offers
             .iter()
-            .find(|offer| app.watched_screen.as_ref() == Some(&offer.identity));
+            .find(|offer| app.watched_video.as_ref() == Some(&offer.target));
         if let Some(offer) = offer {
             ui.label(RichText::new(&offer.name).strong());
         }
         if ui.button("Вернуться в чат").clicked() {
-            app.watch_screen(None);
+            app.watch_video(None);
         }
     });
-    if app.watched_screen.is_none() {
+    if app.watched_video.is_none() {
         return;
     }
-    let Some(view) = &mut app.screen_view else {
+    let Some(view) = &mut app.video_view else {
         ui.spinner();
         return;
     };

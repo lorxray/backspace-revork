@@ -19,6 +19,7 @@ const uploads = path.join(scratch, 'uploads');
 const serverDir = path.join(root, 'packages/server');
 let server;
 let livekit;
+let livekitLog = '';
 
 async function reservePort() {
   const probe = createServer();
@@ -58,7 +59,11 @@ async function startLiveKit(binary) {
   ].join('\n');
   livekit = spawn(await realpath(path.resolve(binary)), [
     '--dev', '--bind', '127.0.0.1', '--node-ip', '127.0.0.1', '--config-body', config,
-  ], { cwd: scratch, windowsHide: true, stdio: 'ignore' });
+  ], { cwd: scratch, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+  for (const stream of [livekit.stdout, livekit.stderr]) {
+    stream.setEncoding('utf8');
+    stream.on('data', chunk => { livekitLog = (livekitLog + chunk).slice(-24000); });
+  }
   await once(livekit, 'spawn');
   await waitForHttp(livekit, 'http://127.0.0.1:' + port, 'LiveKit fixture');
   return 'ws://127.0.0.1:' + port;
@@ -190,6 +195,7 @@ try {
     },
   });
   const [code] = await once(cargo, 'exit');
+  if (code !== 0 && livekitLog) console.error(livekitLog.trimEnd());
   assert.equal(code, 0, 'native server integration test must pass');
 } finally {
   for (const child of [server, livekit]) {

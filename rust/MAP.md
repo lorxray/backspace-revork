@@ -11,7 +11,7 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 2 | Join and leave voice rooms, mute, deafen and signaling reconnection | Implemented. Loopback media and voice state tested |
 | 2 | Physical audio device testing and device selection | Open |
 | 3 | Screen sharing, watching a share and optional system audio | Implemented on Windows. Video and audio transport, capture of a synthetic window, and process-scoped WASAPI tested |
-| 3 | Camera | Native capture underway |
+| 3 | Camera selection and viewing | Implemented. Synthetic camera track tested through the native receiver. Physical camera needs a manual run |
 | 4 | Direct messages, federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 

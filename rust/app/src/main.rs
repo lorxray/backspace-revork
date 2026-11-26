@@ -22,6 +22,9 @@ use zeroize::Zeroizing;
 use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
 
 mod api;
+mod camera_capture;
+mod camera_share;
+mod camera_ui;
 #[cfg(test)]
 mod media_smoke;
 mod remote_video;
@@ -121,8 +124,8 @@ pub(crate) enum SharePhase {
     Stopping,
 }
 
-pub(crate) struct ScreenView {
-    identity: String,
+pub(crate) struct VideoView {
+    target: voice::VideoTarget,
     sid: String,
     pub(crate) receiver: remote_video::RemoteVideo,
     pub(crate) texture: Option<egui::TextureHandle>,
@@ -182,10 +185,11 @@ pub(crate) struct App {
     pub(crate) voice_deafened: bool,
     pub(crate) voice_status: Option<String>,
     media_room: Option<Arc<Room>>,
-    screens_control: Option<watch::Sender<Option<String>>>,
-    pub(crate) screen_offers: Vec<voice::ScreenOffer>,
-    pub(crate) watched_screen: Option<String>,
-    pub(crate) screen_view: Option<ScreenView>,
+    camera: camera_ui::CameraUi,
+    videos_control: Option<watch::Sender<Option<voice::VideoTarget>>>,
+    pub(crate) video_offers: Vec<voice::VideoOffer>,
+    pub(crate) watched_video: Option<voice::VideoTarget>,
+    pub(crate) video_view: Option<VideoView>,
     pub(crate) share_phase: SharePhase,
     pub(crate) share_monitors: Option<Vec<screen_capture::Monitor>>,
     pub(crate) share_system_audio: bool,
@@ -250,10 +254,11 @@ impl App {
             voice_deafened: false,
             voice_status: None,
             media_room: None,
-            screens_control: None,
-            screen_offers: Vec::new(),
-            watched_screen: None,
-            screen_view: None,
+            camera: camera_ui::CameraUi::default(),
+            videos_control: None,
+            video_offers: Vec::new(),
+            watched_video: None,
+            video_view: None,
             share_phase: SharePhase::Idle,
             share_monitors: None,
             share_system_audio: false,
@@ -385,8 +390,8 @@ impl App {
         self.voice_connecting = true;
         let (control, settings) = watch::channel(Some(self.voice_wanted));
         self.voice_control = Some(control);
-        let (screens_control, screens) = watch::channel(None);
-        self.screens_control = Some(screens_control);
+        let (videos_control, videos) = watch::channel(None);
+        self.videos_control = Some(videos_control);
         let api = self.api.clone();
         let tx = self.tx.clone();
         let repaint = self.repaint.clone();
@@ -402,7 +407,7 @@ impl App {
                 previous.abort();
                 let _ = previous.await;
             }
-            voice_control::run(api, session, channel, settings, screens, move |event| {
+            voice_control::run(api, session, channel, settings, videos, move |event| {
                 let tx = tx.clone();
                 let repaint = repaint.clone();
                 async move {
@@ -428,14 +433,16 @@ impl App {
             control.send_replace(None);
         }
         self.stop_screen_share();
+        self.camera.stop();
+        self.camera = camera_ui::CameraUi::default();
         self.share_revision += 1;
         self.share_phase = SharePhase::Idle;
         self.share_status = None;
         self.media_room = None;
-        self.screens_control = None;
-        self.screen_offers.clear();
-        self.watched_screen = None;
-        self.screen_view = None;
+        self.videos_control = None;
+        self.video_offers.clear();
+        self.watched_video = None;
+        self.video_view = None;
         self.voice_revision += 1;
         self.voice_active = false;
         self.voice_channel = None;
@@ -587,14 +594,26 @@ impl App {
         }
     }
 
-    pub(crate) fn watch_screen(&mut self, identity: Option<String>) {
-        if self.watched_screen == identity {
+    pub(crate) fn watch_video(&mut self, target: Option<voice::VideoTarget>) {
+        if self.watched_video == target {
             return;
         }
-        self.screen_view = None;
-        self.watched_screen = identity.clone();
-        if let Some(control) = &self.screens_control {
-            control.send_replace(identity);
+        self.video_view = None;
+        self.watched_video = target.clone();
+        if let Some(control) = &self.videos_control {
+            control.send_replace(target);
+        }
+    }
+
+    pub(crate) fn camera_button(&mut self, ui: &mut egui::Ui) {
+        let active = self.camera.is_broadcasting();
+        let room = self
+            .media_room
+            .as_deref()
+            .filter(|_| self.socket_ready && !self.permission_muted);
+        self.camera.button(ui, self.runtime.handle(), room);
+        if active != self.camera.is_broadcasting() {
+            self.sync_voice();
         }
     }
 
@@ -658,6 +677,7 @@ impl App {
                         || self.permission_muted,
                     deafened: self.voice_applied.deafened || self.space_deafened,
                     sharing: self.share_phase == SharePhase::Active,
+                    camera: self.camera.is_broadcasting(),
                 });
             if state.voice == presence {
                 return false;
@@ -677,6 +697,7 @@ impl App {
             }
             voice_control::Event::Reconnecting => {
                 self.stop_screen_share();
+                self.camera.stop();
                 self.voice_status = Some("Переподключение к голосовому серверу…".into());
             }
             voice_control::Event::Reconnected => self.voice_status = None,
@@ -702,29 +723,27 @@ impl App {
                 self.leave_voice();
                 self.voice_status = problem;
             }
-            voice_control::Event::Screens { offers, current } => {
-                self.screen_offers = offers;
-                if self.watched_screen.as_ref().is_some_and(|identity| {
+            voice_control::Event::Videos { offers, current } => {
+                self.video_offers = offers;
+                if self.watched_video.as_ref().is_some_and(|target| {
                     !self
-                        .screen_offers
+                        .video_offers
                         .iter()
-                        .any(|offer| &offer.identity == identity)
+                        .any(|offer| &offer.target == target)
                 }) {
-                    self.watch_screen(None);
+                    self.watch_video(None);
                 }
-                if let Some((identity, track)) = current {
+                if let Some((target, track)) = current {
                     let sid = track.sid().to_string();
-                    if self.watched_screen.as_ref() == Some(&identity)
-                        && !self.screen_view.as_ref().is_some_and(|view| {
-                            view.sid == sid
-                                && view.identity == identity
-                                && !view.receiver.is_finished()
+                    if self.watched_video.as_ref() == Some(&target)
+                        && !self.video_view.as_ref().is_some_and(|view| {
+                            view.sid == sid && view.target == target && !view.receiver.is_finished()
                         })
                     {
                         let repaint = self.repaint.clone();
                         let _runtime = self.runtime.enter();
-                        self.screen_view = Some(ScreenView {
-                            identity,
+                        self.video_view = Some(VideoView {
+                            target,
                             sid,
                             receiver: remote_video::spawn(track, move || repaint.request_repaint()),
                             texture: None,
@@ -732,7 +751,7 @@ impl App {
                         });
                     }
                 } else {
-                    self.screen_view = None;
+                    self.video_view = None;
                 }
             }
             voice_control::Event::PublishPermissionsChanged => {
@@ -740,6 +759,13 @@ impl App {
                     self.share_system_audio && self.share_phase != SharePhase::Selecting,
                 ) {
                     self.stop_screen_share();
+                }
+                if !self
+                    .media_room
+                    .as_deref()
+                    .is_some_and(camera_share::can_publish)
+                {
+                    self.camera.stop();
                 }
             }
         }
@@ -930,6 +956,7 @@ impl App {
             socket::Event::Reconnecting => {
                 self.socket_ready = false;
                 self.stop_screen_share();
+                self.camera.stop();
                 self.sync_voice();
             }
             socket::Event::AuthenticationFailed => {
@@ -971,7 +998,12 @@ impl App {
                     match restriction {
                         socket::Restriction::Mute => self.space_muted = active,
                         socket::Restriction::Deafen => self.space_deafened = active,
-                        socket::Restriction::SpeakPermission => self.permission_muted = active,
+                        socket::Restriction::SpeakPermission => {
+                            self.permission_muted = active;
+                            if active {
+                                self.camera.stop();
+                            }
+                        }
                     }
                     self.sync_voice();
                 }
@@ -1105,7 +1137,15 @@ impl eframe::App for App {
         if !self.rx.is_empty() {
             ctx.request_repaint();
         }
+        if self.camera.poll() {
+            self.sync_voice();
+        }
         ui::render(ctx, self);
+        let room = self
+            .media_room
+            .clone()
+            .filter(|_| self.socket_ready && !self.permission_muted);
+        self.camera.menu(ctx, self.runtime.handle(), room);
         self.launch_screen_picker(frame);
     }
 

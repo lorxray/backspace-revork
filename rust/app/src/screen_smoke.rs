@@ -16,9 +16,11 @@ use livekit::{
 use tokio::{sync::mpsc, time};
 
 use crate::{
-    api::Api,
+    api::{Api, VoiceToken},
+    camera_share,
     remote_video::{self, RemoteVideo},
     screen_share,
+    voice::{self, VideoTarget},
 };
 
 const RATE: u32 = 48_000;
@@ -186,9 +188,7 @@ async fn hear_tone(track: RemoteAudioTrack) {
     panic!("screen audio closed before delivering the synthetic tone");
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires the isolated Backspace and LiveKit fixtures"]
-async fn isolated_server_native_screen_video_and_audio_round_trip() {
+async fn fixture_grants() -> (VoiceToken, VoiceToken) {
     let origin = fixture("BACKSPACE_NATIVE_TEST_ORIGIN");
     assert!(origin.starts_with("http://127.0.0.1:"));
     let channel = fixture("BACKSPACE_NATIVE_TEST_VOICE_CHANNEL");
@@ -209,6 +209,13 @@ async fn isolated_server_native_screen_video_and_audio_round_trip() {
     .expect("grant both clients a LiveKit token");
     assert!(sender.url.as_str().starts_with("ws://127.0.0.1:"));
     assert_eq!(sender.url, viewer.url);
+    (sender, viewer)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the isolated Backspace and LiveKit fixtures"]
+async fn isolated_server_native_screen_video_and_audio_round_trip() {
+    let (sender, viewer) = fixture_grants().await;
     let mut viewer_options = RoomOptions::default();
     viewer_options.auto_subscribe = false;
     time::timeout(Duration::from_secs(28), async {
@@ -232,4 +239,77 @@ async fn isolated_server_native_screen_video_and_audio_round_trip() {
     })
     .await
     .expect("receive both synthetic media tracks within the test deadline");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the isolated Backspace and LiveKit fixtures"]
+async fn isolated_server_native_camera_offer_and_video_round_trip() {
+    let (sender, viewer) = fixture_grants().await;
+    time::timeout(Duration::from_secs(28), async {
+        let (sender, _) = Room::connect(sender.url.as_str(), &sender.token, RoomOptions::default())
+            .await
+            .expect("connect the camera publisher");
+        let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token)
+            .await
+            .expect("connect the actual native viewer");
+
+        assert!(camera_share::can_publish(&sender));
+        let local = sender.local_participant();
+        let (source, track, options) = camera_share::video_track(WIDTH, HEIGHT);
+        let publication = local
+            .publish_track(LocalTrack::Video(track), options)
+            .await
+            .expect("publish a synthetic Camera track");
+        let target = VideoTarget {
+            identity: local.identity().to_string(),
+            source: TrackSource::Camera,
+        };
+        while !viewer
+            .video_offers()
+            .iter()
+            .any(|offer| offer.target == target)
+        {
+            viewer
+                .next_event()
+                .await
+                .expect("camera offer notifications");
+        }
+        assert!(viewer.current_video().is_none());
+        viewer.watch_video(Some(target.clone())).await;
+        let receive_video = async {
+            loop {
+                if let Some((selected, track)) = viewer.current_video() {
+                    assert!(selected == target);
+                    see_pattern(remote_video::spawn(track, || {})).await;
+                    return;
+                }
+                viewer
+                    .next_event()
+                    .await
+                    .expect("subscribe to the Camera track");
+            }
+        };
+        tokio::select! {
+            _ = feed_video(source) => unreachable!("synthetic video is continuous"),
+            _ = receive_video => {}
+        }
+        local
+            .unpublish_track(&publication.sid())
+            .await
+            .expect("stop the synthetic camera");
+        while viewer
+            .video_offers()
+            .iter()
+            .any(|offer| offer.target == target)
+        {
+            viewer
+                .next_event()
+                .await
+                .expect("camera shutdown notification");
+        }
+        viewer.close().await.expect("close the native viewer");
+        sender.close().await.expect("close the camera publisher");
+    })
+    .await
+    .expect("receive and stop a test Camera track");
 }
