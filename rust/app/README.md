@@ -18,6 +18,12 @@ break. The application remembers the last server address under
 For voice channels, the client uses the system audio defaults and starts muted.
 Enable the microphone or deactivate playback from the call panel.
 
+In a voice channel, select **Демонстрация экрана** to share a monitor or use
+the Windows picker to share a window. System audio is optional when choosing a
+monitor in Backspace. It uses Windows application loopback capture and excludes
+Backspace's own playback. Select a participant's available share to watch it.
+Stopping the share or leaving the voice channel stops capture.
+
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
 login, pagination, message sending, receiving and logout.
@@ -27,7 +33,17 @@ node rust/app/scripts/server-smoke.mjs
 ```
 
 Pass `--livekit <path-to-livekit-server.exe>` to that script to test the
-voice channel lifecycle and bidirectional synthetic tones as well. Use the
-Windows LiveKit 1.9.11 executable to match Backspace's deployment.
+voice channel lifecycle, bidirectional synthetic voice, and screen video and
+audio tracks. Use the Windows LiveKit 1.9.11 executable to match Backspace's
+deployment. From the crate directory, run the Windows capture checks on an
+interactive desktop:
+
+```powershell
+cargo test --locked captures_synthetic_window_and_ends_after_close -- --ignored
+cargo test --locked wasapi_process_only_captures_two_fixture_tones -- --ignored
+```
+
+The video test creates and closes a generated window. The audio test renders
+short test tones and captures only the process playing them.
 
 The [migration map](../MAP.md) tracks work toward full desktop parity.

@@ -24,3 +24,19 @@ The screen and system-audio milestone can use Windows Graphics Capture and WASAP
 and publish distinct video and audio tracks in LiveKit. [LiveKit SDK](https://github.com/livekit/rust-sdks) ·
 [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) ·
 [WASAPI loopback](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+
+## ADR-004 — Screen source and system audio
+
+The Windows picker grants access to a single display or window. Backspace
+also offers a list of monitors it can identify directly. System audio starts
+only with an explicit opt-in and a monitor chosen from that list. WASAPI
+application loopback excludes Backspace's process tree. It needs a supported
+Windows build and has no default-endpoint fallback.
+
+LiveKit receives distinct screen video and system audio tracks. The viewer
+subscribes to the selected participant. Deafen also silences incoming screen
+audio. Ending a share, losing a required permission, or disconnecting stops
+the source. After a reconnect the sharer can choose the source again.
+The [Windows picker API](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturepicker)
+and [application loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
+define the capture boundaries.

@@ -1,8 +1,8 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use livekit::prelude::{
-    LocalAudioTrack, LocalTrack, PlatformAudio, RemoteTrack, RemoteTrackPublication, Room,
-    RoomEvent, RoomOptions, TrackKind, TrackPublishOptions, TrackSource,
+    DataPacket, LocalAudioTrack, LocalTrack, PlatformAudio, RemoteTrack, RemoteTrackPublication,
+    RemoteVideoTrack, Room, RoomEvent, RoomOptions, TrackKind, TrackPublishOptions, TrackSource,
 };
 use tokio::sync::mpsc;
 
@@ -11,6 +11,14 @@ pub(crate) enum CallEvent {
     Reconnecting,
     Reconnected,
     Disconnected,
+    ScreensChanged,
+    PublishPermissionsChanged,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct ScreenOffer {
+    pub(crate) identity: String,
+    pub(crate) name: String,
 }
 
 pub(crate) struct Call {
@@ -21,6 +29,7 @@ pub(crate) struct Call {
     muted: bool,
     deafened: bool,
     closed: bool,
+    watched_screen: Option<String>,
 }
 
 pub(crate) async fn connect(url: &str, token: &str) -> Result<Call, String> {
@@ -39,12 +48,94 @@ pub(crate) async fn connect(url: &str, token: &str) -> Result<Call, String> {
         muted: true,
         deafened: false,
         closed: false,
+        watched_screen: None,
     };
     call.sync_playout();
     Ok(call)
 }
 
 impl Call {
+    pub(crate) fn room(&self) -> Arc<Room> {
+        Arc::clone(&self.room)
+    }
+
+    pub(crate) fn screen_offers(&self) -> Vec<ScreenOffer> {
+        let mut offers = Vec::new();
+        for participant in self.room.remote_participants().values() {
+            if participant
+                .track_publications()
+                .values()
+                .any(|publication| publication.source() == TrackSource::Screenshare)
+            {
+                let identity = participant.identity().to_string();
+                let name = participant.name();
+                offers.push(ScreenOffer {
+                    name: if name.is_empty() {
+                        identity
+                            .split_once(':')
+                            .map_or(identity.as_str(), |(_, name)| name)
+                            .to_owned()
+                    } else {
+                        name
+                    },
+                    identity,
+                });
+            }
+        }
+        offers.sort_by(|a, b| a.name.cmp(&b.name).then(a.identity.cmp(&b.identity)));
+        offers
+    }
+
+    pub(crate) async fn watch_screen(&mut self, selected: Option<String>) {
+        if self.watched_screen == selected {
+            return;
+        }
+        let previous = std::mem::replace(&mut self.watched_screen, selected);
+        self.sync_playout();
+        let local = self.room.local_participant();
+        for (identity, watching) in [
+            (previous.as_deref(), false),
+            (self.watched_screen.as_deref(), true),
+        ] {
+            if let Some(identity) = identity {
+                let target = identity.split_once(':').map_or(identity, |(id, _)| id);
+                let payload = serde_json::json!({
+                    "type": "stream_watch",
+                    "target": target,
+                    "targetIdentity": identity,
+                    "watching": watching,
+                })
+                .to_string()
+                .into_bytes();
+                let packet = DataPacket {
+                    payload,
+                    reliable: true,
+                    ..Default::default()
+                };
+                let _ =
+                    tokio::time::timeout(Duration::from_millis(200), local.publish_data(packet))
+                        .await;
+            }
+        }
+    }
+
+    pub(crate) fn current_screen(&self) -> Option<(String, RemoteVideoTrack)> {
+        let identity = self.watched_screen.as_ref()?;
+        for participant in self.room.remote_participants().values() {
+            if participant.identity().as_str() != identity {
+                continue;
+            }
+            for publication in participant.track_publications().values() {
+                if publication.source() == TrackSource::Screenshare
+                    && let Some(RemoteTrack::Video(track)) = publication.track()
+                {
+                    return Some((identity.clone(), track));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) async fn set_muted(&mut self, muted: bool) -> Result<(), String> {
         self.sync_microphone(muted || self.deafened).await?;
         self.muted = muted;
@@ -61,14 +152,40 @@ impl Call {
     pub(crate) async fn next_event(&mut self) -> Option<CallEvent> {
         while let Some(event) = self.events.recv().await {
             match event {
-                RoomEvent::TrackPublished { publication, .. } => {
-                    self.sync_publication(&publication);
+                RoomEvent::TrackPublished {
+                    publication,
+                    participant,
+                } => {
+                    let identity = participant.identity();
+                    self.sync_publication(identity.as_str(), &publication);
+                    if publication.source() == TrackSource::Screenshare {
+                        return Some(CallEvent::ScreensChanged);
+                    }
                 }
                 RoomEvent::TrackSubscribed {
                     track: RemoteTrack::Audio(track),
-                    ..
-                } if self.deafened => {
-                    track.disable();
+                    publication,
+                    participant,
+                } => {
+                    let identity = participant.identity();
+                    if !self.wants_publication(identity.as_str(), &publication) {
+                        track.disable();
+                    }
+                }
+                RoomEvent::TrackSubscribed { publication, .. }
+                | RoomEvent::TrackUnsubscribed { publication, .. }
+                | RoomEvent::TrackUnpublished { publication, .. }
+                    if publication.source() == TrackSource::Screenshare =>
+                {
+                    return Some(CallEvent::ScreensChanged);
+                }
+                RoomEvent::ParticipantDisconnected(_) => {
+                    return Some(CallEvent::ScreensChanged);
+                }
+                RoomEvent::ParticipantPermissionChanged { participant, .. }
+                    if participant.identity() == self.room.local_participant().identity() =>
+                {
+                    return Some(CallEvent::PublishPermissionsChanged);
                 }
                 RoomEvent::Reconnecting => return Some(CallEvent::Reconnecting),
                 RoomEvent::Reconnected => {
@@ -93,6 +210,7 @@ impl Call {
         self.silence_microphone();
         self.deafened = true;
         if !self.closed {
+            self.watch_screen(None).await;
             self.sync_playout();
             self.room
                 .close()
@@ -105,25 +223,29 @@ impl Call {
 
     fn sync_playout(&self) {
         for participant in self.room.remote_participants().values() {
+            let identity = participant.identity();
             for publication in participant.track_publications().values() {
-                self.sync_publication(publication);
+                self.sync_publication(identity.as_str(), publication);
             }
         }
     }
 
-    fn sync_publication(&self, publication: &RemoteTrackPublication) {
-        if publication.kind() != TrackKind::Audio
-            || publication.source() == TrackSource::ScreenshareAudio
-        {
-            return;
+    fn wants_publication(&self, identity: &str, publication: &RemoteTrackPublication) -> bool {
+        let selected = self.watched_screen.as_deref() == Some(identity);
+        match publication.source() {
+            TrackSource::Screenshare => selected && !self.closed,
+            TrackSource::ScreenshareAudio => selected && !self.deafened,
+            _ => publication.kind() == TrackKind::Audio && !self.deafened,
         }
-        if self.deafened
-            && let Some(RemoteTrack::Audio(track)) = publication.track()
-        {
-            track.disable();
+    }
+
+    fn sync_publication(&self, identity: &str, publication: &RemoteTrackPublication) {
+        let subscribed = self.wants_publication(identity, publication);
+        if !subscribed && let Some(RemoteTrack::Audio(track)) = publication.track() {
+            track.disable()
         }
         // Request the desired subscription even if WebRTC has not attached a track yet.
-        publication.set_subscribed(!self.deafened);
+        publication.set_subscribed(subscribed);
     }
 
     fn silence_microphone(&self) {
@@ -210,6 +332,7 @@ impl Drop for Call {
             // A cancelled worker cannot await close. Stop local media before
             // handing the network teardown to its runtime.
             self.deafened = true;
+            self.watched_screen = None;
             self.sync_playout();
             let room = Arc::clone(&self.room);
             runtime.spawn(async move {

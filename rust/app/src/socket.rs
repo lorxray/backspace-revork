@@ -48,6 +48,7 @@ pub(crate) struct VoicePresence {
     pub(crate) channel: String,
     pub(crate) muted: bool,
     pub(crate) deafened: bool,
+    pub(crate) sharing: bool,
 }
 
 #[derive(Clone, Default)]
@@ -151,7 +152,7 @@ async fn update_presence(
                 "isMuted": next.muted,
                 "isDeafened": next.deafened,
                 "isCameraOn": false,
-                "isScreenSharing": false,
+                "isScreenSharing": next.sharing,
             }),
         )
         .await?;

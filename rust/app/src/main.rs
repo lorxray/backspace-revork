@@ -6,12 +6,15 @@ use std::{
     future::Future,
     io::Write,
     path::PathBuf,
+    sync::Arc,
 };
 
 use eframe::egui;
+use livekit::prelude::{ConnectionState, Room};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::{
     runtime::Runtime,
-    sync::{mpsc, watch},
+    sync::{mpsc, oneshot, watch},
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
@@ -21,9 +24,15 @@ use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
 mod api;
 #[cfg(test)]
 mod media_smoke;
+mod remote_video;
+mod screen_capture;
+mod screen_share;
+#[cfg(test)]
+mod screen_smoke;
 #[cfg(test)]
 mod server_smoke;
 mod socket;
+mod system_audio;
 mod ui;
 mod voice;
 mod voice_control;
@@ -67,6 +76,57 @@ enum Update {
         revision: u64,
         event: voice_control::Event,
     },
+    Share {
+        revision: u64,
+        event: ShareEvent,
+    },
+}
+
+enum ShareEvent {
+    Selected(Result<Option<screen_capture::ScreenSelection>, String>),
+    Active,
+    Finished(Result<(), String>),
+}
+
+#[derive(Clone)]
+struct ShareReporter {
+    tx: mpsc::Sender<Envelope>,
+    repaint: egui::Context,
+    session: u64,
+    revision: u64,
+}
+
+impl ShareReporter {
+    async fn send(&self, event: ShareEvent) {
+        let envelope = Envelope {
+            session: self.session,
+            update: Update::Share {
+                revision: self.revision,
+                event,
+            },
+        };
+        if self.tx.send(envelope).await.is_ok() {
+            self.repaint.request_repaint();
+        }
+    }
+}
+
+#[derive(Default, PartialEq, Eq)]
+pub(crate) enum SharePhase {
+    #[default]
+    Idle,
+    Selecting,
+    Starting,
+    Active,
+    Stopping,
+}
+
+pub(crate) struct ScreenView {
+    identity: String,
+    sid: String,
+    pub(crate) receiver: remote_video::RemoteVideo,
+    pub(crate) texture: Option<egui::TextureHandle>,
+    pub(crate) texture_revision: u64,
 }
 
 struct Envelope {
@@ -121,6 +181,19 @@ pub(crate) struct App {
     pub(crate) voice_muted: bool,
     pub(crate) voice_deafened: bool,
     pub(crate) voice_status: Option<String>,
+    media_room: Option<Arc<Room>>,
+    screens_control: Option<watch::Sender<Option<String>>>,
+    pub(crate) screen_offers: Vec<voice::ScreenOffer>,
+    pub(crate) watched_screen: Option<String>,
+    pub(crate) screen_view: Option<ScreenView>,
+    pub(crate) share_phase: SharePhase,
+    pub(crate) share_monitors: Option<Vec<screen_capture::Monitor>>,
+    pub(crate) share_system_audio: bool,
+    pub(crate) share_status: Option<String>,
+    pick_window: bool,
+    picker_task: Option<JoinHandle<()>>,
+    share_stop: Option<oneshot::Sender<()>>,
+    share_revision: u64,
 }
 
 impl App {
@@ -176,6 +249,19 @@ impl App {
             voice_muted: true,
             voice_deafened: false,
             voice_status: None,
+            media_room: None,
+            screens_control: None,
+            screen_offers: Vec::new(),
+            watched_screen: None,
+            screen_view: None,
+            share_phase: SharePhase::Idle,
+            share_monitors: None,
+            share_system_audio: false,
+            share_status: None,
+            pick_window: false,
+            picker_task: None,
+            share_stop: None,
+            share_revision: 0,
         })
     }
 
@@ -299,6 +385,8 @@ impl App {
         self.voice_connecting = true;
         let (control, settings) = watch::channel(Some(self.voice_wanted));
         self.voice_control = Some(control);
+        let (screens_control, screens) = watch::channel(None);
+        self.screens_control = Some(screens_control);
         let api = self.api.clone();
         let tx = self.tx.clone();
         let repaint = self.repaint.clone();
@@ -314,7 +402,7 @@ impl App {
                 previous.abort();
                 let _ = previous.await;
             }
-            voice_control::run(api, session, channel, settings, move |event| {
+            voice_control::run(api, session, channel, settings, screens, move |event| {
                 let tx = tx.clone();
                 let repaint = repaint.clone();
                 async move {
@@ -339,6 +427,15 @@ impl App {
         if let Some(control) = self.voice_control.take() {
             control.send_replace(None);
         }
+        self.stop_screen_share();
+        self.share_revision += 1;
+        self.share_phase = SharePhase::Idle;
+        self.share_status = None;
+        self.media_room = None;
+        self.screens_control = None;
+        self.screen_offers.clear();
+        self.watched_screen = None;
+        self.screen_view = None;
         self.voice_revision += 1;
         self.voice_active = false;
         self.voice_channel = None;
@@ -367,6 +464,162 @@ impl App {
             self.voice_status = None;
             self.sync_voice();
         }
+    }
+
+    pub(crate) fn can_share_screen(&self, audio: bool) -> bool {
+        self.socket_ready
+            && self.media_room.as_ref().is_some_and(|room| {
+                room.connection_state() == ConnectionState::Connected
+                    && screen_share::can_publish(room, audio)
+            })
+    }
+
+    pub(crate) fn open_share_menu(&mut self) {
+        if !self.can_share_screen(false) || self.share_phase != SharePhase::Idle {
+            return;
+        }
+        self.share_status = None;
+        self.share_system_audio = false;
+        self.share_monitors = Some(match screen_capture::monitors() {
+            Ok(monitors) => monitors,
+            Err(error) => {
+                self.share_status = Some(error.to_string());
+                Vec::new()
+            }
+        });
+    }
+
+    pub(crate) fn choose_window(&mut self) {
+        self.share_monitors = None;
+        self.share_system_audio = false;
+        self.pick_window = true;
+    }
+
+    fn launch_screen_picker(&mut self, frame: &eframe::Frame) {
+        if !std::mem::take(&mut self.pick_window) || !self.can_share_screen(false) {
+            return;
+        }
+        let Ok(handle) = frame.window_handle() else {
+            self.share_status = Some("Не удалось открыть выбор источника Windows.".into());
+            return;
+        };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+            return;
+        };
+        let picker = match screen_capture::begin_picker(handle.hwnd) {
+            Ok(picker) => picker,
+            Err(error) => {
+                self.share_status = Some(error.to_string());
+                return;
+            }
+        };
+        self.share_revision += 1;
+        self.share_phase = SharePhase::Selecting;
+        let report = self.share_reporter();
+        self.picker_task = Some(self.runtime.spawn(async move {
+            report
+                .send(ShareEvent::Selected(
+                    picker.await.map_err(|error| error.to_string()),
+                ))
+                .await;
+        }));
+    }
+
+    pub(crate) fn choose_monitor(&mut self, index: usize) {
+        if let Some(monitor) = self
+            .share_monitors
+            .take()
+            .and_then(|mut monitors| (index < monitors.len()).then(|| monitors.swap_remove(index)))
+        {
+            match monitor.select() {
+                Ok(selection) => self.start_screen_share(selection, self.share_system_audio),
+                Err(error) => self.share_status = Some(error.to_string()),
+            }
+        }
+    }
+
+    fn share_reporter(&self) -> ShareReporter {
+        ShareReporter {
+            tx: self.tx.clone(),
+            repaint: self.repaint.clone(),
+            session: self.session_id,
+            revision: self.share_revision,
+        }
+    }
+
+    fn start_screen_share(&mut self, selection: screen_capture::ScreenSelection, audio: bool) {
+        if (audio && !selection.is_monitor()) || !self.can_share_screen(audio) {
+            self.share_phase = SharePhase::Idle;
+            self.share_status = Some("Демонстрация экрана сейчас недоступна.".into());
+            return;
+        }
+        let Some(room) = self.media_room.clone() else {
+            return;
+        };
+        self.share_revision += 1;
+        self.share_phase = SharePhase::Starting;
+        self.share_status = None;
+        let (stop, stopped) = oneshot::channel();
+        self.share_stop = Some(stop);
+        let report = self.share_reporter();
+        let ready = report.clone();
+        self.runtime.spawn(async move {
+            let result = screen_share::run(room, selection, audio, stopped, async move || {
+                ready.send(ShareEvent::Active).await;
+            })
+            .await;
+            report.send(ShareEvent::Finished(result)).await;
+        });
+    }
+
+    pub(crate) fn stop_screen_share(&mut self) {
+        self.share_monitors = None;
+        self.pick_window = false;
+        if let Some(picker) = self.picker_task.take() {
+            picker.abort();
+            self.share_revision += 1;
+            self.share_phase = SharePhase::Idle;
+        }
+        if let Some(stop) = self.share_stop.take() {
+            let _ = stop.send(());
+            self.share_phase = SharePhase::Stopping;
+            self.sync_voice();
+        }
+    }
+
+    pub(crate) fn watch_screen(&mut self, identity: Option<String>) {
+        if self.watched_screen == identity {
+            return;
+        }
+        self.screen_view = None;
+        self.watched_screen = identity.clone();
+        if let Some(control) = &self.screens_control {
+            control.send_replace(identity);
+        }
+    }
+
+    fn apply_share(&mut self, event: ShareEvent) {
+        match event {
+            ShareEvent::Selected(result) => {
+                self.picker_task = None;
+                self.share_phase = SharePhase::Idle;
+                match result {
+                    Ok(Some(selection)) => self.start_screen_share(selection, false),
+                    Ok(None) => {}
+                    Err(error) => self.share_status = Some(error),
+                }
+            }
+            ShareEvent::Active if self.share_phase == SharePhase::Starting => {
+                self.share_phase = SharePhase::Active;
+            }
+            ShareEvent::Active => {}
+            ShareEvent::Finished(result) => {
+                self.share_stop = None;
+                self.share_phase = SharePhase::Idle;
+                self.share_status = result.err();
+            }
+        }
+        self.sync_voice();
     }
 
     fn effective_voice(&self) -> voice_control::Preferences {
@@ -404,6 +657,7 @@ impl App {
                         || self.space_muted
                         || self.permission_muted,
                     deafened: self.voice_applied.deafened || self.space_deafened,
+                    sharing: self.share_phase == SharePhase::Active,
                 });
             if state.voice == presence {
                 return false;
@@ -415,12 +669,14 @@ impl App {
 
     fn apply_voice(&mut self, event: voice_control::Event) {
         match event {
-            voice_control::Event::Connected => {
+            voice_control::Event::Connected(room) => {
+                self.media_room = Some(room);
                 self.voice_active = true;
                 self.voice_connecting = false;
                 self.voice_status = None;
             }
             voice_control::Event::Reconnecting => {
+                self.stop_screen_share();
                 self.voice_status = Some("Переподключение к голосовому серверу…".into());
             }
             voice_control::Event::Reconnected => self.voice_status = None,
@@ -445,6 +701,46 @@ impl App {
             voice_control::Event::Ended(problem) => {
                 self.leave_voice();
                 self.voice_status = problem;
+            }
+            voice_control::Event::Screens { offers, current } => {
+                self.screen_offers = offers;
+                if self.watched_screen.as_ref().is_some_and(|identity| {
+                    !self
+                        .screen_offers
+                        .iter()
+                        .any(|offer| &offer.identity == identity)
+                }) {
+                    self.watch_screen(None);
+                }
+                if let Some((identity, track)) = current {
+                    let sid = track.sid().to_string();
+                    if self.watched_screen.as_ref() == Some(&identity)
+                        && !self.screen_view.as_ref().is_some_and(|view| {
+                            view.sid == sid
+                                && view.identity == identity
+                                && !view.receiver.is_finished()
+                        })
+                    {
+                        let repaint = self.repaint.clone();
+                        let _runtime = self.runtime.enter();
+                        self.screen_view = Some(ScreenView {
+                            identity,
+                            sid,
+                            receiver: remote_video::spawn(track, move || repaint.request_repaint()),
+                            texture: None,
+                            texture_revision: 0,
+                        });
+                    }
+                } else {
+                    self.screen_view = None;
+                }
+            }
+            voice_control::Event::PublishPermissionsChanged => {
+                if !self.can_share_screen(
+                    self.share_system_audio && self.share_phase != SharePhase::Selecting,
+                ) {
+                    self.stop_screen_share();
+                }
             }
         }
         self.sync_voice();
@@ -633,6 +929,7 @@ impl App {
             }
             socket::Event::Reconnecting => {
                 self.socket_ready = false;
+                self.stop_screen_share();
                 self.sync_voice();
             }
             socket::Event::AuthenticationFailed => {
@@ -787,13 +1084,16 @@ impl App {
             Update::Voice { revision, event } if revision == self.voice_revision => {
                 self.apply_voice(event)
             }
+            Update::Share { revision, event } if revision == self.share_revision => {
+                self.apply_share(event)
+            }
             _ => {}
         }
     }
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         for _ in 0..128 {
             let Ok(Envelope { session, update }) = self.rx.try_recv() else {
                 break;
@@ -806,6 +1106,7 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         ui::render(ctx, self);
+        self.launch_screen_picker(frame);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {

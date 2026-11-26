@@ -5,7 +5,7 @@ use eframe::egui::{
     ScrollArea, Stroke, TextEdit, TextStyle, Ui, vec2,
 };
 
-use crate::{App, api::User};
+use crate::{App, SharePhase, api::User};
 
 const BASE: Color32 = Color32::from_rgb(11, 11, 16);
 const CHAT: Color32 = Color32::from_rgb(19, 19, 26);
@@ -210,7 +210,17 @@ fn chat_screen(ctx: &Context, app: &mut App) {
                 .fill(CHAT)
                 .inner_margin(Margin::symmetric(20, 12)),
         )
-        .show(ctx, |ui| history(ui, app));
+        .show(ctx, |ui| {
+            if app.watched_screen.is_some() {
+                screen_view(ui, app);
+            } else {
+                history(ui, app);
+            }
+        });
+
+    if app.share_monitors.is_some() {
+        share_picker(ctx, app);
+    }
 }
 
 fn sidebar(ui: &mut Ui, app: &mut App) {
@@ -414,6 +424,140 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                 app.leave_voice();
             }
         });
+        let (text, enabled) = match app.share_phase {
+            SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
+            SharePhase::Selecting => ("Отменить выбор", true),
+            SharePhase::Starting => ("Отменить демонстрацию", true),
+            SharePhase::Active => ("Остановить демонстрацию", true),
+            SharePhase::Stopping => ("Демонстрация завершается…", false),
+        };
+        if ui.add_enabled(enabled, Button::new(text)).clicked() {
+            if app.share_phase == SharePhase::Idle {
+                app.open_share_menu();
+            } else {
+                app.stop_screen_share();
+            }
+        }
+        if let Some(status) = &app.share_status {
+            ui.label(RichText::new(status).color(DANGER).size(13.0));
+        }
+
+        if !app.screen_offers.is_empty() {
+            ui.separator();
+            ui.label(RichText::new("Демонстрации участников").size(12.0));
+            let mut watch = None;
+            ScrollArea::vertical()
+                .id_salt("screen-offers")
+                .max_height(105.0)
+                .show(ui, |ui| {
+                    for offer in &app.screen_offers {
+                        let selected = app.watched_screen.as_ref() == Some(&offer.identity);
+                        if nav_item(ui, &offer.name, selected, true).clicked() {
+                            watch = Some((!selected).then(|| offer.identity.clone()));
+                        }
+                    }
+                });
+            if let Some(watch) = watch {
+                app.watch_screen(watch);
+            }
+        }
+    }
+}
+
+fn share_picker(ctx: &Context, app: &mut App) {
+    let mut window = false;
+    let mut monitor = None;
+    let modal = egui::Modal::new(egui::Id::new("screen-source")).show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        ui.heading("Демонстрация экрана");
+        if ui.button("Открыть выбор Windows без звука").clicked() {
+            window = true;
+        }
+        if let Some(monitors) = &app.share_monitors
+            && !monitors.is_empty()
+        {
+            ui.separator();
+            let audio_allowed = app.can_share_screen(true);
+            ui.add_enabled(
+                audio_allowed,
+                egui::Checkbox::new(&mut app.share_system_audio, "Передавать системный звук"),
+            );
+            if app.share_system_audio {
+                ui.label("Будет слышен звук всех приложений, кроме Backspace.");
+            }
+            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
+                for (index, item) in monitors.iter().enumerate() {
+                    if ui
+                        .add_enabled(
+                            !app.share_system_audio || audio_allowed,
+                            Button::new(item.label()),
+                        )
+                        .clicked()
+                    {
+                        monitor = Some(index);
+                    }
+                }
+            });
+        }
+        ui.button("Отмена").clicked()
+    });
+    if modal.inner || modal.should_close() {
+        app.share_monitors = None;
+    } else if window {
+        app.choose_window();
+    } else if let Some(monitor) = monitor {
+        app.choose_monitor(monitor);
+    }
+}
+
+fn screen_view(ui: &mut Ui, app: &mut App) {
+    ui.horizontal(|ui| {
+        let offer = app
+            .screen_offers
+            .iter()
+            .find(|offer| app.watched_screen.as_ref() == Some(&offer.identity));
+        if let Some(offer) = offer {
+            ui.label(RichText::new(&offer.name).strong());
+        }
+        if ui.button("Вернуться в чат").clicked() {
+            app.watch_screen(None);
+        }
+    });
+    if app.watched_screen.is_none() {
+        return;
+    }
+    let Some(view) = &mut app.screen_view else {
+        ui.spinner();
+        return;
+    };
+    let Some(frame) = view.receiver.frame() else {
+        if view.receiver.is_finished() {
+            ui.label("Видеопоток завершён.");
+        } else {
+            ui.spinner();
+        }
+        return;
+    };
+    if view.texture_revision != frame.revision {
+        let image = egui::ColorImage::from_rgba_unmultiplied(
+            [frame.width as usize, frame.height as usize],
+            &frame.rgba,
+        );
+        let options = egui::TextureOptions::LINEAR;
+        if let Some(texture) = &mut view.texture {
+            texture.set(image, options);
+        } else {
+            view.texture = Some(ui.ctx().load_texture("remote-screen", image, options));
+        }
+        view.texture_revision = frame.revision;
+    }
+    if let Some(texture) = &view.texture {
+        let original = texture.size_vec2();
+        let maximum = ui.available_size();
+        let scale = (maximum.x / original.x)
+            .min(maximum.y / original.y)
+            .max(0.0);
+        ui.add(egui::Image::new(texture).fit_to_exact_size(original * scale));
     }
 }
 

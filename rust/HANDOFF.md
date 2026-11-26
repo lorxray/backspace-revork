@@ -9,3 +9,9 @@ Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two
 native participants. Actual Windows microphone and speaker checks still need a
 device test. The [sticker validator](stickers-rs/README.md) matches its recorded
 TypeScript behavior in 488 cases.
+
+Screen sharing now uses Windows Graphics Capture and publishes video and
+optional WASAPI audio through LiveKit. The local server test receives a
+generated image and a tone on their separate LiveKit tracks. Windows capture
+tests exercise a generated window and process-scoped audio. Selecting a real
+monitor through the app and sending its system audio still needs a manual run.

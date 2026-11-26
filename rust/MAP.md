@@ -10,7 +10,8 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 1 | Parse and identify sticker tokens | Ported. 488 recorded cases match |
 | 2 | Join and leave voice rooms, mute, deafen and signaling reconnection | Implemented. Loopback media and voice state tested |
 | 2 | Physical audio device testing and device selection | Open |
-| 3 | Camera, screen capture and system audio | Planned |
+| 3 | Screen sharing, watching a share and optional system audio | Implemented on Windows. Video and audio transport, capture of a synthetic window, and process-scoped WASAPI tested |
+| 3 | Camera | Native capture underway |
 | 4 | Direct messages, federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 
