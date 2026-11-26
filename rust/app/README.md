@@ -27,9 +27,13 @@ Stopping the share or leaving the voice channel stops capture.
 Choose a camera from the call panel to broadcast through LiveKit. In
 **Видео участников**, select a camera or screen to view it.
 
+Open **Личные сообщения** to find an account on the current server, start a
+conversation, or return to an existing one. Direct chat uses the same message
+composer and history navigation as text channels.
+
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
-login, pagination, message sending, receiving and logout.
+login, channel chat, local direct messages, history pagination and reconnect.
 
 ```powershell
 node rust/app/scripts/server-smoke.mjs

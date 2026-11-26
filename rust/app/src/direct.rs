@@ -1,0 +1,658 @@
+use reqwest::Method;
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::api::{Api, ApiError, ChatMessage, HISTORY_LIMIT, Session, User, read_json};
+use crate::{App, ChatKind, Update as AppUpdate};
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DirectChannel {
+    pub(crate) id: String,
+    pub(crate) name: Option<String>,
+    pub(crate) members: Vec<User>,
+    pub(crate) created_at: i64,
+    /// Both a compact REST preview and the full WebSocket message decode here.
+    pub(crate) last_message: Option<DirectMessage>,
+}
+
+impl DirectChannel {
+    pub(crate) fn recency(&self) -> i64 {
+        self.last_message
+            .as_ref()
+            .map_or(self.created_at, |message| message.created_at)
+    }
+
+    pub(crate) fn title(&self, viewer: &str) -> String {
+        if let Some(name) = self.name.as_deref().filter(|name| !name.trim().is_empty()) {
+            return name.to_owned();
+        }
+        let members = self
+            .members
+            .iter()
+            .filter(|member| member.id != viewer)
+            .map(|member| member.display_name.as_deref().unwrap_or(&member.username))
+            .collect::<Vec<_>>();
+        if members.is_empty() {
+            "Личный диалог".into()
+        } else {
+            members.join(", ")
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DirectMessage {
+    pub(crate) id: String,
+    pub(crate) dm_channel_id: String,
+    pub(crate) user_id: String,
+    pub(crate) user: Option<User>,
+    pub(crate) created_at: i64,
+    content: Option<String>,
+    #[serde(default, rename = "type")]
+    kind: DirectMessageKind,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum DirectMessageKind {
+    #[default]
+    User,
+    System,
+    #[serde(other)]
+    Other,
+}
+
+impl DirectMessage {
+    fn order_key(&self) -> (i64, usize, &str) {
+        (self.created_at, self.id.len(), &self.id)
+    }
+
+    pub(crate) fn display_content(&self) -> &str {
+        match self.kind {
+            DirectMessageKind::User => self.content.as_deref().unwrap_or("Вложение"),
+            DirectMessageKind::System => "Системное сообщение",
+            DirectMessageKind::Other => "Сообщение неизвестного типа",
+        }
+    }
+}
+
+impl From<DirectMessage> for ChatMessage {
+    fn from(message: DirectMessage) -> Self {
+        let content = message.display_content().to_owned();
+        Self {
+            id: message.id,
+            channel_id: message.dm_channel_id,
+            content,
+            user_id: message.user_id,
+            user: message.user,
+            created_at: message.created_at,
+        }
+    }
+}
+
+/// DM events arrive on the authenticated socket without a channel subscription.
+/// An unopened conversation arrives as ChannelCreated before MessageCreated.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all_fields = "camelCase")]
+pub(crate) enum DirectEvent {
+    #[serde(rename = "dm_channel_created")]
+    ChannelCreated { dm_channel: DirectChannel },
+    #[serde(rename = "dm_channel_closed")]
+    ChannelClosed { dm_channel_id: String },
+    #[serde(
+        rename = "dm_channel_updated",
+        alias = "dm_member_added",
+        alias = "dm_member_removed",
+        alias = "dm_owner_updated"
+    )]
+    ChannelChanged { dm_channel_id: String },
+    #[serde(rename = "dm_message_created")]
+    MessageCreated { message: DirectMessage },
+    #[serde(rename = "dm_message_updated")]
+    MessageUpdated { message: DirectMessage },
+    #[serde(rename = "dm_message_deleted")]
+    MessageDeleted {
+        dm_channel_id: String,
+        message_id: String,
+    },
+}
+
+#[derive(Default)]
+pub(crate) struct Directory {
+    pub(crate) channels: Vec<DirectChannel>,
+    pub(crate) query: String,
+    pub(crate) results: Vec<User>,
+    pub(crate) error: Option<String>,
+    pub(crate) loading: bool,
+    pub(crate) searching: bool,
+    pub(crate) searched: bool,
+    pub(crate) opening: bool,
+    loaded: bool,
+    refresh_again: bool,
+    search_revision: u64,
+}
+
+impl Directory {
+    pub(crate) fn has_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    fn sort(&mut self) {
+        self.channels.sort_unstable_by(|left, right| {
+            right
+                .recency()
+                .cmp(&left.recency())
+                .then_with(|| left.id.cmp(&right.id))
+        });
+    }
+
+    fn upsert(&mut self, mut channel: DirectChannel) {
+        if let Some(existing) = self
+            .channels
+            .iter_mut()
+            .find(|existing| existing.id == channel.id)
+        {
+            if let Some(preview) = existing.last_message.take()
+                && channel
+                    .last_message
+                    .as_ref()
+                    .is_none_or(|incoming| incoming.order_key() <= preview.order_key())
+            {
+                channel.last_message = Some(preview);
+            }
+            *existing = channel;
+        } else {
+            self.channels.push(channel);
+        }
+        self.refresh_again |= self.loading;
+        self.sort();
+    }
+
+    pub(crate) fn query_changed(&mut self) {
+        self.search_revision += 1;
+        self.results.clear();
+        self.error = None;
+        self.searching = false;
+        self.searched = false;
+    }
+}
+
+pub(crate) enum Update {
+    Channels(Result<Vec<DirectChannel>, ApiError>),
+    Search {
+        revision: u64,
+        result: Result<Vec<User>, ApiError>,
+    },
+    Open {
+        selection: u64,
+        result: Result<Box<DirectChannel>, ApiError>,
+    },
+}
+
+impl App {
+    pub(crate) fn show_direct(&mut self) {
+        if self.chat_kind != ChatKind::Direct {
+            self.switch_channel(None, ChatKind::Direct);
+            self.status = None;
+            self.load_direct_channels();
+        }
+    }
+
+    pub(crate) fn load_direct_channels(&mut self) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.direct.loading {
+            self.direct.refresh_again = true;
+            return;
+        }
+        self.direct.loading = true;
+        let api = self.api.clone();
+        self.launch(async move {
+            AppUpdate::Direct(Update::Channels(api.direct_channels(&session).await))
+        });
+    }
+
+    pub(crate) fn search_direct(&mut self) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        let query = self.direct.query.trim().to_owned();
+        if query.is_empty() || self.direct.searching {
+            return;
+        }
+        self.direct.query_changed();
+        self.direct.searching = true;
+        let revision = self.direct.search_revision;
+        let api = self.api.clone();
+        self.launch(async move {
+            AppUpdate::Direct(Update::Search {
+                revision,
+                result: api.search_direct_users(&session, &query).await,
+            })
+        });
+    }
+
+    pub(crate) fn open_direct_chat(&mut self, user_id: String) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        if self.direct.opening || self.chat_kind != ChatKind::Direct {
+            return;
+        }
+        self.direct.opening = true;
+        self.direct.error = None;
+        let selection = self.channel_selection;
+        let api = self.api.clone();
+        self.launch(async move {
+            AppUpdate::Direct(Update::Open {
+                selection,
+                result: api.open_direct(&session, &user_id).await.map(Box::new),
+            })
+        });
+    }
+
+    pub(crate) fn select_direct(&mut self, channel: String) {
+        self.select_chat(channel, ChatKind::Direct);
+    }
+
+    pub(crate) fn apply_direct_update(&mut self, update: Update) {
+        match update {
+            Update::Channels(result) => {
+                self.direct.loading = false;
+                if std::mem::take(&mut self.direct.refresh_again) {
+                    self.load_direct_channels();
+                    return;
+                }
+                match result {
+                    Ok(channels) => {
+                        if self.chat_kind == ChatKind::Direct
+                            && let Some(id) = self.selected_channel.as_deref()
+                            && !channels.iter().any(|channel| channel.id == id)
+                        {
+                            self.switch_channel(None, ChatKind::Direct);
+                        }
+                        self.direct.channels = channels;
+                        self.direct.sort();
+                        self.direct.loaded = true;
+                    }
+                    Err(error) => self.direct.error = Some(error.to_string()),
+                }
+            }
+            Update::Search { revision, result } if revision == self.direct.search_revision => {
+                self.direct.searching = false;
+                match result {
+                    Ok(users) => {
+                        self.direct.results = users;
+                        self.direct.searched = true;
+                    }
+                    Err(error) => self.direct.error = Some(error.to_string()),
+                }
+            }
+            Update::Search { .. } => {}
+            Update::Open { selection, result } => {
+                self.direct.opening = false;
+                match result {
+                    Ok(channel) => {
+                        let id = channel.id.clone();
+                        self.direct.upsert(*channel);
+                        if self.chat_kind == ChatKind::Direct && selection == self.channel_selection
+                        {
+                            self.direct.query.clear();
+                            self.direct.query_changed();
+                            self.select_direct(id);
+                        }
+                    }
+                    Err(error) => self.direct.error = Some(error.to_string()),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_direct_event(&mut self, event: DirectEvent) {
+        match event {
+            DirectEvent::ChannelCreated { dm_channel } => self.direct.upsert(dm_channel),
+            DirectEvent::ChannelClosed { dm_channel_id } => {
+                self.direct
+                    .channels
+                    .retain(|channel| channel.id != dm_channel_id);
+                self.direct.refresh_again |= self.direct.loading;
+                if self.chat_kind == ChatKind::Direct
+                    && self.selected_channel.as_deref() == Some(dm_channel_id.as_str())
+                {
+                    self.switch_channel(None, ChatKind::Direct);
+                }
+            }
+            DirectEvent::ChannelChanged { dm_channel_id } => {
+                if self.chat_kind == ChatKind::Direct
+                    || self
+                        .direct
+                        .channels
+                        .iter()
+                        .any(|item| item.id == dm_channel_id)
+                {
+                    self.load_direct_channels();
+                }
+            }
+            DirectEvent::MessageCreated { message } => self.apply_direct_message(message, false),
+            DirectEvent::MessageUpdated { message } => self.apply_direct_message(message, true),
+            DirectEvent::MessageDeleted {
+                dm_channel_id,
+                message_id,
+            } => {
+                let removed_preview = self.direct.channels.iter().any(|channel| {
+                    channel.id == dm_channel_id
+                        && channel
+                            .last_message
+                            .as_ref()
+                            .is_some_and(|message| message.id == message_id)
+                });
+                if self.chat_kind == ChatKind::Direct {
+                    self.delete_message(&dm_channel_id, message_id);
+                }
+                if removed_preview {
+                    self.load_direct_channels();
+                }
+            }
+        }
+    }
+
+    fn apply_direct_message(&mut self, message: DirectMessage, edited: bool) {
+        if let Some(channel) = self
+            .direct
+            .channels
+            .iter_mut()
+            .find(|channel| channel.id == message.dm_channel_id)
+        {
+            let replace_preview = if edited {
+                channel
+                    .last_message
+                    .as_ref()
+                    .is_some_and(|preview| preview.id == message.id)
+            } else {
+                channel
+                    .last_message
+                    .as_ref()
+                    .is_none_or(|preview| message.order_key() >= preview.order_key())
+            };
+            if replace_preview {
+                channel.last_message = Some(message.clone());
+                self.direct.refresh_again |= self.direct.loading;
+                self.direct.sort();
+            }
+        } else if self.chat_kind == ChatKind::Direct || self.direct.loaded {
+            self.load_direct_channels();
+        }
+        if self.chat_kind == ChatKind::Direct {
+            self.upsert_message(message.into());
+        }
+    }
+}
+
+impl Api {
+    pub(crate) async fn direct_channels(
+        &self,
+        session: &Session,
+    ) -> Result<Vec<DirectChannel>, ApiError> {
+        read_json(self.authorized(session, Method::GET, ["api", "dm"])?).await
+    }
+
+    pub(crate) async fn search_direct_users(
+        &self,
+        session: &Session,
+        query: &str,
+    ) -> Result<Vec<User>, ApiError> {
+        let query = query.trim();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        read_json(
+            self.authorized(session, Method::GET, ["api", "social", "search"])?
+                .query(&[("q", query)]),
+        )
+        .await
+    }
+
+    /// The selected user ID belongs to the active session's instance.
+    pub(crate) async fn open_direct(
+        &self,
+        session: &Session,
+        user_id: &str,
+    ) -> Result<DirectChannel, ApiError> {
+        read_json(
+            self.authorized(session, Method::POST, ["api", "dm"])?
+                .json(&json!({ "userId": user_id })),
+        )
+        .await
+    }
+
+    /// The server returns this page oldest first. The cursor is a message ID.
+    pub(crate) async fn direct_messages(
+        &self,
+        session: &Session,
+        dm_channel_id: &str,
+        before: Option<&str>,
+    ) -> Result<Vec<DirectMessage>, ApiError> {
+        let mut request = self
+            .authorized(
+                session,
+                Method::GET,
+                ["api", "dm", dm_channel_id, "messages"],
+            )?
+            .query(&[("limit", HISTORY_LIMIT)]);
+        if let Some(cursor) = before.filter(|cursor| !cursor.is_empty()) {
+            request = request.query(&[("before", cursor)]);
+        }
+        read_json(request).await
+    }
+
+    pub(crate) async fn send_direct(
+        &self,
+        session: &Session,
+        dm_channel_id: &str,
+        content: &str,
+    ) -> Result<DirectMessage, ApiError> {
+        read_json(
+            self.authorized(
+                session,
+                Method::POST,
+                ["api", "dm", dm_channel_id, "messages"],
+            )?
+            .json(&json!({ "content": content })),
+        )
+        .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::{net::TcpStream, time::timeout};
+    use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async, tungstenite::Message};
+    use url::Url;
+
+    use super::*;
+
+    type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+    async fn next_text(socket: &mut Socket) -> String {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                match socket.next().await.expect("fixture WebSocket stays open") {
+                    Ok(Message::Text(text)) => return text.to_string(),
+                    Ok(Message::Close(_)) | Err(_) => panic!("fixture WebSocket closed"),
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await
+        .expect("fixture WebSocket sends text before the deadline")
+    }
+
+    async fn next_direct_event(socket: &mut Socket) -> DirectEvent {
+        timeout(Duration::from_secs(8), async {
+            loop {
+                if let Ok(event) = serde_json::from_str(&next_text(socket).await) {
+                    return event;
+                }
+            }
+        })
+        .await
+        .expect("fixture WebSocket delivers a direct event")
+    }
+
+    #[test]
+    fn direct_event_distinguishes_dm_identifiers_and_compact_previews() {
+        let first: DirectEvent = serde_json::from_value(json!({
+            "type": "dm_channel_created",
+            "dmChannel": {
+                "id": "dm-1",
+                "members": [{ "id": "u1", "username": "one" }],
+                "createdAt": 100,
+                "lastMessage": {
+                    "id": "22",
+                    "dmChannelId": "dm-1",
+                    "userId": "u1",
+                    "content": null,
+                    "createdAt": 128,
+                    "attachments": [{ "type": "image/png", "filename": "pic.png" }]
+                }
+            }
+        }))
+        .unwrap();
+        let DirectEvent::ChannelCreated { dm_channel } = first else {
+            panic!("decode the conversation from the DM event");
+        };
+        assert_eq!(dm_channel.id, "dm-1");
+        assert_eq!(dm_channel.recency(), 128);
+        let preview = dm_channel.last_message.unwrap();
+        assert!(preview.user.is_none());
+        assert_eq!(preview.display_content(), "Вложение");
+
+        let message: DirectEvent = serde_json::from_value(json!({
+            "type": "dm_message_created",
+            "message": {
+                "id": "23",
+                "dmChannelId": "dm-1",
+                "channelId": "ignored-compatibility-field",
+                "userId": "u1",
+                "type": "system",
+                "content": "{}",
+                "createdAt": 129
+            }
+        }))
+        .unwrap();
+        let DirectEvent::MessageCreated { message } = message else {
+            panic!("decode the live DM message");
+        };
+        let rendered = ChatMessage::from(message);
+        assert_eq!(rendered.channel_id, "dm-1");
+        assert_eq!(rendered.content, "Системное сообщение");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "requires the isolated Backspace fixture with two local accounts"]
+    async fn isolated_server_native_direct_round_trip() {
+        let fixture =
+            |key| std::env::var(key).expect("set the local Backspace fixture environment");
+        let origin = fixture("BACKSPACE_NATIVE_TEST_ORIGIN");
+        let url = Url::parse(&origin).expect("parse the fixture URL");
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        assert_eq!(url.scheme(), "http");
+        let first_user = fixture("BACKSPACE_NATIVE_TEST_USERNAME");
+        let first_password = fixture("BACKSPACE_NATIVE_TEST_PASSWORD");
+        let peer_user = fixture("BACKSPACE_NATIVE_TEST_PEER_USERNAME");
+        let peer_password = fixture("BACKSPACE_NATIVE_TEST_PEER_PASSWORD");
+        let api = Api::new().expect("initialize the native API client");
+        let (first, peer) = tokio::try_join!(
+            api.login(&origin, &first_user, &first_password),
+            api.login(&origin, &peer_user, &peer_password)
+        )
+        .expect("sign in as two local fixture users");
+
+        let mut socket_url = url.join("/ws").expect("derive the fixture socket URL");
+        socket_url.set_scheme("ws").expect("use loopback WS");
+        let (mut socket, _) = timeout(Duration::from_secs(5), connect_async(socket_url.as_str()))
+            .await
+            .expect("open the fixture socket on deadline")
+            .expect("connect the recipient's WebSocket");
+        let auth = json!({"type": "auth", "token": peer.token, "client": "desktop"});
+        socket
+            .send(Message::Text(auth.to_string().into()))
+            .await
+            .expect("authenticate the recipient's socket");
+        let ready: serde_json::Value = serde_json::from_str(&next_text(&mut socket).await)
+            .expect("read the recipient's ready payload");
+        assert_eq!(ready["type"], "ready");
+
+        let found = api
+            .search_direct_users(&first, &format!("  {peer_user}  "))
+            .await
+            .expect("find the local peer through /api/social/search");
+        assert!(found.iter().any(|user| user.id == peer.user.id));
+        let direct = api
+            .open_direct(&first, &peer.user.id)
+            .await
+            .expect("open a new direct conversation");
+        assert_eq!(direct.members.len(), 2);
+        assert!(direct.members.iter().any(|user| user.id == peer.user.id));
+        let again = api
+            .open_direct(&first, &peer.user.id)
+            .await
+            .expect("reopening resolves to the existing conversation");
+        assert_eq!(again.id, direct.id);
+        assert!(
+            api.direct_channels(&peer)
+                .await
+                .expect("list the recipient's open conversations")
+                .iter()
+                .all(|candidate| candidate.id != direct.id)
+        );
+
+        let sent = api
+            .send_direct(&first, &direct.id, "  Первое локальное сообщение  ")
+            .await
+            .expect("send a local DM");
+        assert_eq!(sent.display_content(), "Первое локальное сообщение");
+        let DirectEvent::ChannelCreated { dm_channel } = next_direct_event(&mut socket).await
+        else {
+            panic!("the first message opens the conversation for its recipient");
+        };
+        assert_eq!(dm_channel.id, direct.id);
+        assert_eq!(dm_channel.last_message.unwrap().id, sent.id);
+        let DirectEvent::MessageCreated { message } = next_direct_event(&mut socket).await else {
+            panic!("the recipient receives the message after the conversation opens");
+        };
+        assert_eq!(message.id, sent.id);
+        assert_eq!(message.dm_channel_id, direct.id);
+        assert!(
+            api.direct_channels(&peer)
+                .await
+                .expect("refresh the recipient's conversations")
+                .iter()
+                .any(|candidate| candidate.id == direct.id)
+        );
+
+        let reply = api
+            .send_direct(&peer, &direct.id, "Локальный ответ")
+            .await
+            .expect("send from the other member");
+        let latest = api
+            .direct_messages(&first, &direct.id, None)
+            .await
+            .expect("load current DM history");
+        assert_eq!(latest.len(), 2);
+        assert_eq!(latest[0].id, sent.id);
+        assert_eq!(latest[1].id, reply.id);
+        let older = api
+            .direct_messages(&first, &direct.id, Some(&reply.id))
+            .await
+            .expect("load older DM history by message ID");
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].id, sent.id);
+    }
+}

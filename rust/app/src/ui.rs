@@ -6,7 +6,7 @@ use eframe::egui::{
 };
 use livekit::prelude::TrackSource;
 
-use crate::{App, SharePhase, api::User};
+use crate::{App, ChatKind, SharePhase, api::User};
 
 const BASE: Color32 = Color32::from_rgb(11, 11, 16);
 const CHAT: Color32 = Color32::from_rgb(19, 19, 26);
@@ -285,12 +285,22 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
             Frame::NONE
                 .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
+                    let direct_selected = app.chat_kind == ChatKind::Direct;
+                    if nav_item(ui, "Личные сообщения", direct_selected, true).clicked()
+                    {
+                        app.show_direct();
+                    }
+                    if app.chat_kind == ChatKind::Direct {
+                        direct_sidebar(ui, app);
+                    }
+                    ui.add_space(12.0);
                     section_label(ui, "Пространства");
                     if app.spaces.is_empty() {
                         ui.label(RichText::new("Нет пространств").color(SECONDARY));
                     }
                     for space in &app.spaces {
-                        let selected = app.selected_space.as_deref() == Some(space.id.as_str());
+                        let selected = app.chat_kind == ChatKind::Channel
+                            && app.selected_space.as_deref() == Some(space.id.as_str());
                         let item = ui
                             .push_id((&space.id, "space"), |ui| {
                                 nav_item(ui, &space.name, selected, true)
@@ -323,7 +333,8 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
                         } else {
                             &app.selected_channel
                         };
-                        let selected = selected_channel.as_deref() == Some(channel.id.as_str());
+                        let selected = (is_voice || app.chat_kind == ChatKind::Channel)
+                            && selected_channel.as_deref() == Some(channel.id.as_str());
                         let enabled = !app.loading_channels
                             && (!is_voice || (app.socket_ready && !app.voice_connecting));
                         let item = ui
@@ -357,6 +368,89 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
     }
     if let Some(channel) = to_voice {
         app.join_voice(channel);
+    }
+}
+
+fn direct_sidebar(ui: &mut Ui, app: &mut App) {
+    let edit_id = ui.make_persistent_id("backspace-direct-user-search");
+    ui.horizontal(|ui| {
+        let keyboard_submit = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
+        let query = ui.add(
+            TextEdit::singleline(&mut app.direct.query)
+                .id(edit_id)
+                .hint_text("Имя пользователя")
+                .desired_width((ui.available_width() - 70.0).max(75.0)),
+        );
+        if query.changed() {
+            app.direct.query_changed();
+        }
+        let enabled = !app.direct.searching && !app.direct.query.trim().is_empty();
+        let clicked = ui.add_enabled(enabled, Button::new("Найти")).clicked();
+        if enabled && (clicked || keyboard_submit) {
+            app.search_direct();
+        }
+    });
+
+    if app.direct.searching {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Поиск пользователей…").color(SECONDARY));
+        });
+    } else if app.direct.searched && app.direct.results.is_empty() {
+        ui.label(RichText::new("Пользователи не найдены").color(SECONDARY));
+    }
+    let mut open = None;
+    for user in &app.direct.results {
+        let name = format!("{} · @{}", display_name(user), user.username);
+        let response = ui
+            .push_id((&user.id, "direct-user"), |ui| {
+                nav_item(ui, &name, false, !app.direct.opening)
+            })
+            .inner;
+        if response.clicked() {
+            open = Some(user.id.clone());
+        }
+    }
+    if let Some(user) = open {
+        app.open_direct_chat(user);
+    }
+    if app.direct.opening {
+        ui.label(RichText::new("Открываем диалог…").color(SECONDARY));
+    }
+    if let Some(error) = &app.direct.error {
+        ui.label(RichText::new(error).color(DANGER));
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        section_label(ui, "Диалоги");
+        if app.direct.loading {
+            ui.spinner();
+        } else if ui.small_button("Обновить").clicked() {
+            app.load_direct_channels();
+        }
+    });
+    if !app.direct.loading && app.direct.channels.is_empty() {
+        ui.label(RichText::new("Нет диалогов").color(SECONDARY));
+    }
+    let Some(session) = &app.session else {
+        return;
+    };
+    let mut selected = None;
+    for dialog in &app.direct.channels {
+        let name = dialog.title(&session.user.id);
+        let active = app.selected_channel.as_deref() == Some(&dialog.id);
+        let response = ui
+            .push_id((&dialog.id, "direct-dialog"), |ui| {
+                nav_item(ui, &name, active, true)
+            })
+            .inner;
+        if response.clicked() && !active {
+            selected = Some(dialog.id.clone());
+        }
+    }
+    if let Some(dialog) = selected {
+        app.select_direct(dialog);
     }
 }
 
@@ -593,12 +687,25 @@ fn nav_item(ui: &mut Ui, title: &str, selected: bool, enabled: bool) -> egui::Re
 }
 
 fn channel_header(ui: &mut Ui, app: &mut App) {
-    let title = app
-        .channels
-        .iter()
-        .find(|channel| app.selected_channel.as_deref() == Some(channel.id.as_str()))
-        .map(|channel| format!("#  {}", channel.name))
-        .unwrap_or_else(|| "Сообщения".to_owned());
+    let title = match app.chat_kind {
+        ChatKind::Channel => app
+            .channels
+            .iter()
+            .find(|channel| app.selected_channel.as_deref() == Some(channel.id.as_str()))
+            .map(|channel| format!("#  {}", channel.name))
+            .unwrap_or_else(|| "Сообщения".to_owned()),
+        ChatKind::Direct => app
+            .session
+            .as_ref()
+            .and_then(|session| {
+                app.direct
+                    .channels
+                    .iter()
+                    .find(|dialog| app.selected_channel.as_deref() == Some(dialog.id.as_str()))
+                    .map(|dialog| dialog.title(&session.user.id))
+            })
+            .unwrap_or_else(|| "Личные сообщения".to_owned()),
+    };
     ui.horizontal(|ui| {
         let connection_width = if app.socket_ready { 95.0 } else { 238.0 };
         ui.allocate_ui_with_layout(
@@ -634,7 +741,7 @@ fn composer(ui: &mut Ui, app: &mut App) {
     let Some(channel) = app.selected_channel.as_deref() else {
         return;
     };
-    let edit_id = ui.make_persistent_id(("backspace-composer-edit", channel));
+    let edit_id = ui.make_persistent_id(("backspace-composer-edit", app.chat_kind, channel));
     ui.horizontal(|ui| {
         let keyboard_submit = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
         let width = (ui.available_width() - 122.0).max(90.0);
@@ -669,7 +776,10 @@ fn composer(ui: &mut Ui, app: &mut App) {
 
 fn history(ui: &mut Ui, app: &mut App) {
     let Some(channel) = &app.selected_channel else {
-        empty_state(ui, "Выберите канал", app.loading_channels);
+        match app.chat_kind {
+            ChatKind::Channel => empty_state(ui, "Выберите канал", app.loading_channels),
+            ChatKind::Direct => empty_state(ui, "Выберите диалог", app.direct.loading),
+        }
         return;
     };
     if app.loading_messages && app.messages.is_empty() {
@@ -683,7 +793,7 @@ fn history(ui: &mut Ui, app: &mut App) {
 
     let mut load_older = false;
     ScrollArea::vertical()
-        .id_salt(("backspace-history", channel))
+        .id_salt(("backspace-history", app.chat_kind, channel))
         .stick_to_bottom(true)
         .auto_shrink([false, false])
         .show(ui, |ui| {

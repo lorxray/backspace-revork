@@ -15,6 +15,7 @@ use tokio_tungstenite::{
 use url::Url;
 
 use crate::api::{ChatMessage, Session};
+use crate::direct::DirectEvent;
 
 pub(crate) enum Event {
     Ready,
@@ -25,6 +26,7 @@ pub(crate) enum Event {
         channel_id: String,
         message_id: String,
     },
+    Direct(DirectEvent),
     VoiceDisconnected {
         channel: String,
         reason: String,
@@ -302,6 +304,12 @@ where
                     restriction: Restriction::SpeakPermission,
                     active: muted,
                 },
+                Ok(Frame::Other) if ready => {
+                    let Ok(event) = serde_json::from_str::<DirectEvent>(&text) else {
+                        continue;
+                    };
+                    Event::Direct(event)
+                }
                 _ => continue,
             },
             Message::Ping(_) => {

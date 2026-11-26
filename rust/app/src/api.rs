@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 use serde_json::json;
 use url::Url;
 
-const HISTORY_LIMIT: u32 = 50;
+pub(crate) const HISTORY_LIMIT: u32 = 50;
 const INSTANCE_INFO_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone)]
@@ -243,7 +243,7 @@ impl Api {
         })
     }
 
-    fn authorized<'a>(
+    pub(crate) fn authorized<'a>(
         &self,
         session: &Session,
         method: Method,
@@ -364,7 +364,7 @@ async fn checked_response(request: RequestBuilder) -> Result<Response, ApiError>
     })
 }
 
-async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ApiError> {
+pub(crate) async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ApiError> {
     Ok(checked_response(request).await?.json().await?)
 }
 

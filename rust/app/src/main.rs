@@ -20,11 +20,13 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
+use crate::direct::Directory;
 
 mod api;
 mod camera_capture;
 mod camera_share;
 mod camera_ui;
+mod direct;
 #[cfg(test)]
 mod media_smoke;
 mod remote_video;
@@ -49,12 +51,19 @@ mod voice_smoke;
 )]
 mod sticker;
 
-const HISTORY_PAGE: usize = 50;
+const HISTORY_PAGE: usize = api::HISTORY_LIMIT as usize;
 const MESSAGE_LIMIT: usize = 4_000;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum ChatKind {
+    Channel,
+    Direct,
+}
 
 enum Update {
     Login(Result<Session, ApiError>),
     Spaces(Result<Vec<Space>, ApiError>),
+    Direct(direct::Update),
     Channels {
         space: String,
         selection: u64,
@@ -67,6 +76,7 @@ enum Update {
         result: Result<Vec<ChatMessage>, ApiError>,
     },
     Sent {
+        kind: ChatKind,
         channel: String,
         text: String,
         result: Result<ChatMessage, ApiError>,
@@ -161,13 +171,15 @@ pub(crate) struct App {
     socket_revision: u64,
     connected_once: bool,
     deleted_messages: HashSet<String>,
-    saved_drafts: HashMap<String, String>,
+    saved_drafts: HashMap<(ChatKind, String), String>,
     pub(crate) server: String,
     pub(crate) username: String,
     pub(crate) password: String,
     pub(crate) session: Option<Session>,
     pub(crate) spaces: Vec<Space>,
     pub(crate) channels: Vec<Channel>,
+    pub(crate) direct: Directory,
+    pub(crate) chat_kind: ChatKind,
     pub(crate) messages: Vec<ChatMessage>,
     pub(crate) selected_space: Option<String>,
     pub(crate) selected_channel: Option<String>,
@@ -237,6 +249,8 @@ impl App {
             session: None,
             spaces: Vec::new(),
             channels: Vec::new(),
+            direct: Directory::default(),
+            chat_kind: ChatKind::Channel,
             messages: Vec::new(),
             selected_space: None,
             selected_channel: None,
@@ -317,6 +331,8 @@ impl App {
         self.selected_channel = None;
         self.spaces.clear();
         self.channels.clear();
+        self.direct = Directory::default();
+        self.chat_kind = ChatKind::Channel;
         self.messages.clear();
         self.deleted_messages.clear();
         self.saved_drafts.clear();
@@ -780,18 +796,19 @@ impl App {
         self.launch(async move { Update::Spaces(api.spaces(&session).await) });
     }
 
-    fn switch_channel(&mut self, channel: Option<String>) {
+    fn switch_channel(&mut self, channel: Option<String>, kind: ChatKind) {
         if let Some(previous) = self.selected_channel.take() {
             let draft = std::mem::take(&mut self.draft);
             if !draft.is_empty() {
-                self.saved_drafts.insert(previous, draft);
+                self.saved_drafts.insert((self.chat_kind, previous), draft);
             }
         }
         self.draft = channel
             .as_ref()
-            .and_then(|id| self.saved_drafts.remove(id))
+            .and_then(|id| self.saved_drafts.remove(&(kind, id.clone())))
             .unwrap_or_default();
         self.selected_channel = channel;
+        self.chat_kind = kind;
         self.channel_selection += 1;
         self.messages.clear();
         self.deleted_messages.clear();
@@ -800,11 +817,20 @@ impl App {
     }
 
     pub(crate) fn select_space(&mut self, space: String) {
+        if self.chat_kind == ChatKind::Direct {
+            self.switch_channel(None, ChatKind::Channel);
+        }
+        self.load_channels(space);
+    }
+
+    fn load_channels(&mut self, space: String) {
         let Some(session) = self.session.clone() else {
             return;
         };
         if self.selected_space.as_deref() != Some(&space) {
-            self.switch_channel(None);
+            if self.chat_kind == ChatKind::Channel {
+                self.switch_channel(None, ChatKind::Channel);
+            }
             self.channels.clear();
         }
         self.selected_space = Some(space.clone());
@@ -824,11 +850,12 @@ impl App {
     }
 
     pub(crate) fn select_channel(&mut self, channel: String) {
-        if self.selected_channel.as_deref() == Some(&channel) && self.loading_messages {
-            return;
-        }
-        if self.selected_channel.as_deref() != Some(&channel) {
-            self.switch_channel(Some(channel));
+        self.select_chat(channel, ChatKind::Channel);
+    }
+
+    fn select_chat(&mut self, channel: String, kind: ChatKind) {
+        if self.chat_kind != kind || self.selected_channel.as_deref() != Some(&channel) {
+            self.switch_channel(Some(channel), kind);
         }
         self.load_history(false);
     }
@@ -852,9 +879,16 @@ impl App {
         self.loading_messages = true;
         self.status = None;
         let selection = self.channel_selection;
+        let kind = self.chat_kind;
         let api = self.api.clone();
         self.launch(async move {
-            let result = api.messages(&session, &channel, before.as_deref()).await;
+            let result = match kind {
+                ChatKind::Channel => api.messages(&session, &channel, before.as_deref()).await,
+                ChatKind::Direct => api
+                    .direct_messages(&session, &channel, before.as_deref())
+                    .await
+                    .map(|messages| messages.into_iter().map(ChatMessage::from).collect()),
+            };
             Update::History {
                 channel,
                 selection,
@@ -887,10 +921,18 @@ impl App {
         self.status = None;
         self.sending = true;
         let text = self.draft.clone();
+        let kind = self.chat_kind;
         let api = self.api.clone();
         self.launch(async move {
-            let result = api.send(&session, &channel, &text).await;
+            let result = match kind {
+                ChatKind::Channel => api.send(&session, &channel, &text).await,
+                ChatKind::Direct => api
+                    .send_direct(&session, &channel, &text)
+                    .await
+                    .map(ChatMessage::from),
+            };
             Update::Sent {
+                kind,
                 channel,
                 text,
                 result,
@@ -920,6 +962,13 @@ impl App {
         self.messages.sort_unstable_by(message_order);
     }
 
+    fn delete_message(&mut self, channel_id: &str, message_id: String) {
+        if self.selected_channel.as_deref() == Some(channel_id) {
+            self.messages.retain(|message| message.id != message_id);
+            self.deleted_messages.insert(message_id);
+        }
+    }
+
     fn merge_history(&mut self, page: Vec<ChatMessage>, older: bool) {
         let mut seen: HashSet<String> = self
             .messages
@@ -942,6 +991,9 @@ impl App {
             socket::Event::Ready => {
                 self.socket_ready = true;
                 self.sync_voice();
+                if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
+                    self.load_direct_channels();
+                }
                 if self.connected_once {
                     // Fetch authoritative history again after missing live updates.
                     self.channel_selection += 1;
@@ -964,16 +1016,20 @@ impl App {
                 self.leave_voice();
                 self.status = Some("Сессия завершилась. Войдите снова.".into());
             }
-            socket::Event::Changed(message) => self.upsert_message(message),
+            socket::Event::Changed(message) => {
+                if self.chat_kind == ChatKind::Channel {
+                    self.upsert_message(message);
+                }
+            }
             socket::Event::Deleted {
                 channel_id,
                 message_id,
             } => {
-                if self.selected_channel.as_deref() == Some(&channel_id) {
-                    self.messages.retain(|message| message.id != message_id);
-                    self.deleted_messages.insert(message_id);
+                if self.chat_kind == ChatKind::Channel {
+                    self.delete_message(&channel_id, message_id);
                 }
             }
+            socket::Event::Direct(event) => self.apply_direct_event(event),
             socket::Event::VoiceDisconnected { channel, reason } => {
                 if self.voice_channel.as_deref() == Some(&channel) {
                     self.leave_voice();
@@ -1013,6 +1069,7 @@ impl App {
 
     fn apply(&mut self, update: Update) {
         match update {
+            Update::Direct(update) => self.apply_direct_update(update),
             Update::Login(result) => {
                 self.logging_in = false;
                 match result {
@@ -1036,11 +1093,13 @@ impl App {
                         .or_else(|| spaces.first().map(|space| space.id.clone()));
                     self.spaces = spaces;
                     if let Some(id) = chosen {
-                        self.select_space(id);
+                        self.load_channels(id);
                     } else {
                         self.selected_space = None;
                         self.channels.clear();
-                        self.switch_channel(None);
+                        if self.chat_kind == ChatKind::Channel {
+                            self.switch_channel(None, ChatKind::Channel);
+                        }
                         self.loading_channels = false;
                     }
                 }
@@ -1067,10 +1126,12 @@ impl App {
                                     .map(|channel| channel.id.clone())
                             });
                         self.channels = channels;
-                        if let Some(id) = chosen {
-                            self.select_channel(id);
-                        } else {
-                            self.switch_channel(None);
+                        if self.chat_kind == ChatKind::Channel {
+                            if let Some(id) = chosen {
+                                self.select_channel(id);
+                            } else {
+                                self.switch_channel(None, ChatKind::Channel);
+                            }
                         }
                     }
                     Err(error) => self.report(error),
@@ -1091,6 +1152,7 @@ impl App {
                 }
             }
             Update::Sent {
+                kind,
                 channel,
                 text,
                 result,
@@ -1098,13 +1160,21 @@ impl App {
                 self.sending = false;
                 match result {
                     Ok(message) => {
-                        if self.selected_channel.as_deref() == Some(&channel) {
+                        if self.chat_kind == kind
+                            && self.selected_channel.as_deref() == Some(&channel)
+                        {
                             if self.draft == text {
                                 self.draft.clear();
                             }
                             self.upsert_message(message);
-                        } else if self.saved_drafts.get(&channel) == Some(&text) {
-                            self.saved_drafts.remove(&channel);
+                        } else {
+                            let previous = (kind, channel);
+                            if self.saved_drafts.get(&previous) == Some(&text) {
+                                self.saved_drafts.remove(&previous);
+                            }
+                        }
+                        if kind == ChatKind::Direct && !self.socket_ready {
+                            self.load_direct_channels();
                         }
                     }
                     Err(error) => self.report(error),

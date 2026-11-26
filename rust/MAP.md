@@ -12,7 +12,8 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 2 | Physical audio device testing and device selection | Open |
 | 3 | Screen sharing, watching a share and optional system audio | Implemented on Windows. Video and audio transport, capture of a synthetic window, and process-scoped WASAPI tested |
 | 3 | Camera selection and viewing | Implemented. Synthetic camera track tested through the native receiver. Physical camera needs a manual run |
-| 4 | Direct messages, federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
+| 4 | Local direct messages with user lookup, history and real-time updates | Implemented |
+| 4 | Federation, direct calls, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 
 `rust-anything` classified 249 web UI files as UI. Desktop behavior needs native

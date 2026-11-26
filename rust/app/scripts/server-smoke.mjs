@@ -156,16 +156,14 @@ try {
   assert.ok(channel, 'fixture contains a general text channel');
   seedMessages(spaceId, channel.id, user.id);
   const voiceChannel = channels.find(candidate => candidate.type === 'voice');
-  let peerUsername = '';
-  let peerPassword = '';
+  const peerUsername = 'native_peer_' + randomBytes(5).toString('hex');
+  const peerPassword = 'NativePeer_' + randomBytes(12).toString('hex');
+  const peer = await request(origin, '/api/auth/register', {
+    method: 'POST',
+    body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
+  });
   if (mediaUrl) {
     assert.ok(voiceChannel, 'fixture contains a voice channel');
-    peerUsername = 'native_peer_' + randomBytes(5).toString('hex');
-    peerPassword = 'NativePeer_' + randomBytes(12).toString('hex');
-    const peer = await request(origin, '/api/auth/register', {
-      method: 'POST',
-      body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
-    });
     const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
       method: 'POST', token,
     });
@@ -174,9 +172,9 @@ try {
     });
   }
   const cargo = spawn('cargo', [
-    'test', '--locked',
-    mediaUrl ? 'isolated_server_native_' : 'isolated_server_native_chat_round_trip',
+    'test', '--locked', 'isolated_server_native_',
     '--', '--ignored', '--nocapture', '--test-threads=1',
+    ...(mediaUrl ? [] : ['--skip', 'media_smoke::', '--skip', 'screen_smoke::', '--skip', 'voice_smoke::']),
   ], {
     cwd: path.join(root, 'rust/app'),
     stdio: 'inherit',

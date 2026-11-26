@@ -20,3 +20,6 @@ Windows Media Foundation enumerates cameras without activating them. After
 the user selects one, the native client publishes a camera track to LiveKit.
 The two-client test checks the offer, decoded image, and removal of a
 synthetic camera track. Confirm capture with a physical camera manually.
+
+Local direct messages open from the sidebar. Tests cover user lookup,
+first-message delivery, history pagination, draft isolation, and reconnect.
