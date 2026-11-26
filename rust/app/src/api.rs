@@ -1,0 +1,355 @@
+use std::time::Duration;
+
+use reqwest::{Client, Method, RequestBuilder, Response, redirect::Policy};
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
+use serde_json::json;
+use url::Url;
+
+const HISTORY_LIMIT: u32 = 50;
+const INSTANCE_INFO_LIMIT: usize = 64 * 1024;
+
+#[derive(Clone)]
+pub struct Api {
+    discovery: Client,
+    requests: Client,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    #[error("Укажите адрес сервера Backspace в формате HTTP или HTTPS")]
+    InvalidAddress,
+    #[error("Сервер не вернул информацию об экземпляре Backspace")]
+    InvalidInstance,
+    #[error("Сервер перенаправил запрос на другой адрес")]
+    UnexpectedRedirect,
+    #[error("Ответ сервера превысил допустимый размер")]
+    ResponseTooLarge,
+    #[error("Ошибка соединения с сервером: {0}")]
+    Network(#[from] reqwest::Error),
+    #[error("Ошибка Backspace (HTTP {status}, {code})")]
+    Rejected { status: u16, code: String },
+}
+
+// Authentication tokens stay in the active session and are never formatted for logs.
+#[derive(Clone)]
+pub struct Session {
+    pub origin: Url,
+    pub token: String,
+    pub user: User,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct User {
+    pub id: String,
+    pub username: String,
+    pub display_name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Space {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatMessage {
+    pub id: String,
+    pub channel_id: String,
+    #[serde(default, deserialize_with = "nullable_content")]
+    pub content: String,
+    pub user_id: String,
+    pub user: Option<User>,
+    pub created_at: i64,
+}
+
+fn nullable_content<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    Option::<String>::deserialize(deserializer).map(Option::unwrap_or_default)
+}
+
+#[derive(Deserialize)]
+struct InstanceInfo {
+    name: String,
+    version: String,
+}
+
+#[derive(Deserialize)]
+struct LoginResponse {
+    token: String,
+    user: User,
+}
+
+#[derive(Deserialize)]
+struct ErrorResponse {
+    code: String,
+}
+
+impl Api {
+    pub fn new() -> Result<Self, ApiError> {
+        let client = || {
+            Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(20))
+                .user_agent(concat!("Backspace-Native/", env!("CARGO_PKG_VERSION")))
+        };
+        let discovery = client()
+            .redirect(Policy::custom(|attempt| {
+                if attempt.previous().len() < 5
+                    && attempt
+                        .previous()
+                        .last()
+                        .is_some_and(|from| allows_discovery_redirect(from, attempt.url()))
+                {
+                    attempt.follow()
+                } else {
+                    attempt.stop()
+                }
+            }))
+            .build()?;
+        let requests = client().redirect(Policy::none()).build()?;
+        Ok(Self {
+            discovery,
+            requests,
+        })
+    }
+
+    async fn verify_instance(&self, address: &str) -> Result<Url, ApiError> {
+        let origin = normalize_address(address)?;
+        let url = endpoint(&origin, ["api", "instance", "info"])?;
+        let response = checked_response(self.discovery.get(url)).await?;
+        let origin = origin_only(response.url())?;
+        let body = limited_body(response, INSTANCE_INFO_LIMIT).await?;
+        let info: InstanceInfo =
+            serde_json::from_slice(&body).map_err(|_| ApiError::InvalidInstance)?;
+        if info.name.trim().is_empty() || info.version.trim().is_empty() {
+            return Err(ApiError::InvalidInstance);
+        }
+        Ok(origin)
+    }
+
+    pub async fn login(
+        &self,
+        address: &str,
+        username: &str,
+        password: &str,
+    ) -> Result<Session, ApiError> {
+        let origin = self.verify_instance(address).await?;
+        let response: LoginResponse = read_json(
+            self.requests
+                .post(endpoint(&origin, ["api", "auth", "login"])?)
+                .json(&json!({ "username": username, "password": password })),
+        )
+        .await?;
+        Ok(Session {
+            origin,
+            token: response.token,
+            user: response.user,
+        })
+    }
+
+    pub async fn spaces(&self, session: &Session) -> Result<Vec<Space>, ApiError> {
+        read_json(self.authorized(session, Method::GET, ["api", "spaces"])?).await
+    }
+
+    pub async fn channels(
+        &self,
+        session: &Session,
+        space_id: &str,
+    ) -> Result<Vec<Channel>, ApiError> {
+        read_json(self.authorized(
+            session,
+            Method::GET,
+            ["api", "spaces", space_id, "channels"],
+        )?)
+        .await
+    }
+
+    pub async fn messages(
+        &self,
+        session: &Session,
+        channel_id: &str,
+        before: Option<&str>,
+    ) -> Result<Vec<ChatMessage>, ApiError> {
+        let mut request = self
+            .authorized(
+                session,
+                Method::GET,
+                ["api", "channels", channel_id, "messages"],
+            )?
+            .query(&[("limit", HISTORY_LIMIT)]);
+        if let Some(cursor) = before.filter(|cursor| !cursor.is_empty()) {
+            request = request.query(&[("before", cursor)]);
+        }
+        read_json(request).await
+    }
+
+    pub async fn send(
+        &self,
+        session: &Session,
+        channel_id: &str,
+        content: &str,
+    ) -> Result<ChatMessage, ApiError> {
+        read_json(
+            self.authorized(
+                session,
+                Method::POST,
+                ["api", "channels", channel_id, "messages"],
+            )?
+            .json(&json!({ "content": content })),
+        )
+        .await
+    }
+
+    fn authorized<'a>(
+        &self,
+        session: &Session,
+        method: Method,
+        segments: impl IntoIterator<Item = &'a str>,
+    ) -> Result<RequestBuilder, ApiError> {
+        Ok(self
+            .requests
+            .request(method, endpoint(&session.origin, segments)?)
+            .bearer_auth(&session.token))
+    }
+}
+
+fn normalize_address(address: &str) -> Result<Url, ApiError> {
+    let address = address.trim();
+    let url = if address.contains("://") {
+        Url::parse(address)
+    } else {
+        Url::parse(&format!("https://{address}"))
+    }
+    .map_err(|_| ApiError::InvalidAddress)?;
+    origin_only(&url)
+}
+
+fn valid_address(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn origin_only(url: &Url) -> Result<Url, ApiError> {
+    if !valid_address(url) {
+        return Err(ApiError::InvalidAddress);
+    }
+    Url::parse(&url.origin().ascii_serialization()).map_err(|_| ApiError::InvalidAddress)
+}
+
+fn allows_discovery_redirect(from: &Url, to: &Url) -> bool {
+    valid_address(to)
+        && (from.origin() == to.origin()
+            || (from.scheme() == "http"
+                && to.scheme() == "https"
+                && from.host() == to.host()
+                && from.port() == to.port()))
+}
+
+fn endpoint<'a>(
+    origin: &Url,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Result<Url, ApiError> {
+    let mut url = origin.clone();
+    url.path_segments_mut()
+        .map_err(|()| ApiError::InvalidAddress)?
+        .clear()
+        .extend(segments);
+    Ok(url)
+}
+
+async fn limited_body(mut response: Response, limit: usize) -> Result<Vec<u8>, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - bytes.len() {
+            return Err(ApiError::ResponseTooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+async fn checked_response(request: RequestBuilder) -> Result<Response, ApiError> {
+    let response = request
+        .header(reqwest::header::ACCEPT, "application/json")
+        .send()
+        .await?;
+    let status = response.status();
+    if status.is_success() {
+        return Ok(response);
+    }
+    if status.is_redirection() {
+        return Err(ApiError::UnexpectedRedirect);
+    }
+    let code = limited_body(response, INSTANCE_INFO_LIMIT)
+        .await
+        .ok()
+        .and_then(|body| serde_json::from_slice::<ErrorResponse>(&body).ok())
+        .map(|error| error.code)
+        .filter(|code| {
+            !code.is_empty()
+                && code.len() <= 64
+                && code
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        })
+        .unwrap_or_else(|| "request_failed".to_owned());
+    Err(ApiError::Rejected {
+        status: status.as_u16(),
+        code,
+    })
+}
+
+async fn read_json<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, ApiError> {
+    Ok(checked_response(request).await?.json().await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalizes_to_a_credential_free_origin() {
+        let url = normalize_address("  example.test/spaces?mode=desktop#main  ").unwrap();
+        assert_eq!(url.as_str(), "https://example.test/");
+        assert!(normalize_address("https://username:password@example.test").is_err());
+        assert!(normalize_address("file:///C:/Backspace").is_err());
+    }
+
+    #[test]
+    fn discovery_accepts_same_host_https_upgrade_only() {
+        let entry = Url::parse("http://example.test/api/instance/info").unwrap();
+        let secure = Url::parse("https://example.test/api/instance/info").unwrap();
+        let remote = Url::parse("https://other.test/api/instance/info").unwrap();
+        let port_mismatch = Url::parse("https://example.test:8443/api/instance/info").unwrap();
+        assert!(allows_discovery_redirect(&entry, &secure));
+        assert!(!allows_discovery_redirect(&entry, &remote));
+        assert!(!allows_discovery_redirect(&secure, &entry));
+        assert!(!allows_discovery_redirect(&entry, &port_mismatch));
+    }
+
+    #[test]
+    fn channel_history_accepts_attachment_only_rows_and_numeric_timestamps() {
+        let message: ChatMessage = serde_json::from_value(json!({
+            "id": "936784945869786741",
+            "channelId": "936784945869786740",
+            "content": null,
+            "userId": "936784945869786739",
+            "user": { "id": "936784945869786739", "username": "guest", "displayName": null },
+            "createdAt": 1784859008791_i64,
+        }))
+        .unwrap();
+        assert_eq!(message.content, "");
+        assert_eq!(message.created_at, 1784859008791);
+    }
+}

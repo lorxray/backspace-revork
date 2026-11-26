@@ -1,0 +1,18 @@
+# Native Backspace migration
+
+The Windows x64 client lives in [app](app/README.md). The target is an independent
+Rust application with feature parity against the existing Backspace server and
+desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
+
+| Wave | Scope | Status |
+| --- | --- | --- |
+| 1 | Sign in to a configured server, browse spaces and text channels, read history, send and receive messages | Implemented |
+| 1 | Parse and identify sticker tokens | Ported. 488 recorded cases match |
+| 2 | Voice rooms, devices, mute, deafen and reconnection | Planned |
+| 3 | Camera, screen capture and system audio | Planned |
+| 4 | Direct messages, federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
+| 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
+
+`rust-anything` classified 249 web UI files as UI. Desktop behavior needs native
+window and server integration tests alongside the separately recorded pure
+functions. The migration keeps the existing client available for comparison.
