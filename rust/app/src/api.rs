@@ -24,6 +24,10 @@ pub enum ApiError {
     UnexpectedRedirect,
     #[error("Ответ сервера превысил допустимый размер")]
     ResponseTooLarge,
+    #[error("Сервер вернул некорректный адрес голосовой связи LiveKit")]
+    InvalidVoiceEndpoint,
+    #[error("Сервер вернул пустой голосовой токен")]
+    EmptyVoiceToken,
     #[error("Ошибка соединения с сервером: {0}")]
     Network(#[from] reqwest::Error),
     #[error("Ошибка Backspace (HTTP {status}, {code})")]
@@ -36,6 +40,11 @@ pub struct Session {
     pub origin: Url,
     pub token: String,
     pub user: User,
+}
+
+pub struct VoiceToken {
+    pub url: Url,
+    pub token: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -86,6 +95,12 @@ struct InstanceInfo {
 struct LoginResponse {
     token: String,
     user: User,
+}
+
+#[derive(Deserialize)]
+struct VoiceTokenResponse {
+    url: String,
+    token: String,
 }
 
 #[derive(Deserialize)]
@@ -209,6 +224,25 @@ impl Api {
         .await
     }
 
+    pub async fn voice_token(
+        &self,
+        session: &Session,
+        channel_id: &str,
+    ) -> Result<VoiceToken, ApiError> {
+        let grant: VoiceTokenResponse = read_json(
+            self.authorized(session, Method::POST, ["api", "livekit", "token"])?
+                .json(&json!({ "channelId": channel_id })),
+        )
+        .await?;
+        if grant.token.trim().is_empty() {
+            return Err(ApiError::EmptyVoiceToken);
+        }
+        Ok(VoiceToken {
+            url: voice_endpoint(&grant.url)?,
+            token: grant.token,
+        })
+    }
+
     fn authorized<'a>(
         &self,
         session: &Session,
@@ -238,6 +272,26 @@ fn valid_address(url: &Url) -> bool {
         && url.host().is_some()
         && url.username().is_empty()
         && url.password().is_none()
+}
+
+fn voice_endpoint(address: &str) -> Result<Url, ApiError> {
+    let mut url = Url::parse(address.trim()).map_err(|_| ApiError::InvalidVoiceEndpoint)?;
+    if url.host().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(ApiError::InvalidVoiceEndpoint);
+    }
+    // Backspace installations also use HTTP(S) locators for the LiveKit proxy.
+    let scheme = match url.scheme() {
+        "ws" | "http" => "ws",
+        "wss" | "https" => "wss",
+        _ => return Err(ApiError::InvalidVoiceEndpoint),
+    };
+    url.set_scheme(scheme)
+        .map_err(|()| ApiError::InvalidVoiceEndpoint)?;
+    Ok(url)
 }
 
 fn origin_only(url: &Url) -> Result<Url, ApiError> {
@@ -336,6 +390,39 @@ mod tests {
         assert!(!allows_discovery_redirect(&entry, &remote));
         assert!(!allows_discovery_redirect(&secure, &entry));
         assert!(!allows_discovery_redirect(&entry, &port_mismatch));
+    }
+
+    #[test]
+    fn livekit_keeps_the_configured_signaling_host_and_path() {
+        for (input, expected) in [
+            ("ws://127.0.0.1:7880", "ws://127.0.0.1:7880/"),
+            (
+                "wss://voice.example.test/livekit?region=europe",
+                "wss://voice.example.test/livekit?region=europe",
+            ),
+            (
+                "https://example.test:8443/livekit",
+                "wss://example.test:8443/livekit",
+            ),
+        ] {
+            assert_eq!(voice_endpoint(input).unwrap().as_str(), expected);
+        }
+    }
+
+    #[test]
+    fn livekit_rejects_malformed_signaling_endpoints() {
+        for input in [
+            "",
+            "/livekit",
+            "file:///sound",
+            "wss://user:password@voice.example.test/",
+            "wss://voice.example.test/livekit#invalid",
+        ] {
+            assert!(matches!(
+                voice_endpoint(input),
+                Err(ApiError::InvalidVoiceEndpoint)
+            ));
+        }
     }
 
     #[test]

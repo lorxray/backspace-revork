@@ -9,16 +9,26 @@ use std::{
 };
 
 use eframe::egui;
-use tokio::{runtime::Runtime, sync::mpsc, task::JoinHandle};
+use tokio::{
+    runtime::Runtime,
+    sync::{mpsc, watch},
+    task::JoinHandle,
+};
 use zeroize::Zeroizing;
 
 use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
 
 mod api;
 #[cfg(test)]
+mod media_smoke;
+#[cfg(test)]
 mod server_smoke;
 mod socket;
 mod ui;
+mod voice;
+mod voice_control;
+#[cfg(test)]
+mod voice_smoke;
 
 #[path = "../../stickers-rs/src/port.rs"]
 #[allow(
@@ -53,6 +63,10 @@ enum Update {
         revision: u64,
         event: socket::Event,
     },
+    Voice {
+        revision: u64,
+        event: voice_control::Event,
+    },
 }
 
 struct Envelope {
@@ -67,6 +81,17 @@ pub(crate) struct App {
     tx: mpsc::Sender<Envelope>,
     rx: mpsc::Receiver<Envelope>,
     socket_task: Option<JoinHandle<()>>,
+    socket_control: watch::Sender<socket::Control>,
+    voice_task: Option<JoinHandle<()>>,
+    voice_control: Option<watch::Sender<Option<voice_control::Preferences>>>,
+    voice_revision: u64,
+    voice_active: bool,
+    voice_space: Option<String>,
+    voice_wanted: voice_control::Preferences,
+    voice_applied: voice_control::Preferences,
+    space_muted: bool,
+    space_deafened: bool,
+    permission_muted: bool,
     session_id: u64,
     space_selection: u64,
     channel_selection: u64,
@@ -91,6 +116,11 @@ pub(crate) struct App {
     pub(crate) loading_channels: bool,
     pub(crate) loading_messages: bool,
     pub(crate) sending: bool,
+    pub(crate) voice_channel: Option<String>,
+    pub(crate) voice_connecting: bool,
+    pub(crate) voice_muted: bool,
+    pub(crate) voice_deafened: bool,
+    pub(crate) voice_status: Option<String>,
 }
 
 impl App {
@@ -104,6 +134,17 @@ impl App {
             tx,
             rx,
             socket_task: None,
+            socket_control: watch::Sender::new(socket::Control::default()),
+            voice_task: None,
+            voice_control: None,
+            voice_revision: 0,
+            voice_active: false,
+            voice_space: None,
+            voice_wanted: voice_control::Preferences::default(),
+            voice_applied: voice_control::Preferences::default(),
+            space_muted: false,
+            space_deafened: false,
+            permission_muted: false,
             session_id: 0,
             space_selection: 0,
             channel_selection: 0,
@@ -130,6 +171,11 @@ impl App {
             loading_channels: false,
             loading_messages: false,
             sending: false,
+            voice_channel: None,
+            voice_connecting: false,
+            voice_muted: true,
+            voice_deafened: false,
+            voice_status: None,
         })
     }
 
@@ -167,9 +213,13 @@ impl App {
     }
 
     pub(crate) fn logout(&mut self) {
-        if let Some(task) = self.socket_task.take() {
-            task.abort();
-        }
+        self.leave_voice();
+        let previous = std::mem::replace(
+            &mut self.socket_control,
+            watch::Sender::new(socket::Control::default()),
+        );
+        previous.send_modify(|control| control.close = true);
+        self.socket_task.take();
         self.session_id += 1;
         self.session = None;
         self.selected_space = None;
@@ -203,8 +253,10 @@ impl App {
         let session_id = self.session_id;
         let tx = self.tx.clone();
         let repaint = self.repaint.clone();
+        let control = self.socket_control.subscribe();
+        self.sync_voice();
         self.socket_task = Some(self.runtime.spawn(async move {
-            socket::run(session, move |event| {
+            socket::run(session, control, move |event| {
                 let tx = tx.clone();
                 let repaint = repaint.clone();
                 async move {
@@ -224,6 +276,178 @@ impl App {
             .await;
         }));
         self.load_spaces();
+    }
+
+    pub(crate) fn join_voice(&mut self, channel: String) {
+        if !self.socket_ready
+            || self.voice_channel.as_deref() == Some(&channel)
+            || !self
+                .channels
+                .iter()
+                .any(|item| item.id == channel && item.kind == "voice")
+        {
+            return;
+        }
+        let (Some(session), Some(space)) = (self.session.clone(), self.selected_space.clone())
+        else {
+            return;
+        };
+        self.leave_voice();
+        let previous = self.voice_task.take();
+        self.voice_channel = Some(channel.clone());
+        self.voice_space = Some(space);
+        self.voice_connecting = true;
+        let (control, settings) = watch::channel(Some(self.voice_wanted));
+        self.voice_control = Some(control);
+        let api = self.api.clone();
+        let tx = self.tx.clone();
+        let repaint = self.repaint.clone();
+        let session_id = self.session_id;
+        let revision = self.voice_revision;
+        self.voice_task = Some(self.runtime.spawn(async move {
+            // LiveKit uses a shared platform audio device in this process.
+            if let Some(mut previous) = previous
+                && tokio::time::timeout(std::time::Duration::from_secs(3), &mut previous)
+                    .await
+                    .is_err()
+            {
+                previous.abort();
+                let _ = previous.await;
+            }
+            voice_control::run(api, session, channel, settings, move |event| {
+                let tx = tx.clone();
+                let repaint = repaint.clone();
+                async move {
+                    let ok = tx
+                        .send(Envelope {
+                            session: session_id,
+                            update: Update::Voice { revision, event },
+                        })
+                        .await
+                        .is_ok();
+                    if ok {
+                        repaint.request_repaint();
+                    }
+                    ok
+                }
+            })
+            .await;
+        }));
+    }
+
+    pub(crate) fn leave_voice(&mut self) {
+        if let Some(control) = self.voice_control.take() {
+            control.send_replace(None);
+        }
+        self.voice_revision += 1;
+        self.voice_active = false;
+        self.voice_channel = None;
+        self.voice_space = None;
+        self.voice_connecting = false;
+        self.voice_status = None;
+        self.voice_wanted = voice_control::Preferences::default();
+        self.voice_applied = voice_control::Preferences::default();
+        self.space_muted = false;
+        self.space_deafened = false;
+        self.permission_muted = false;
+        self.sync_voice();
+    }
+
+    pub(crate) fn toggle_voice_mute(&mut self) {
+        if self.voice_active && self.socket_ready && !self.space_muted && !self.permission_muted {
+            self.voice_wanted.muted = !self.voice_wanted.muted;
+            self.voice_status = None;
+            self.sync_voice();
+        }
+    }
+
+    pub(crate) fn toggle_voice_deafen(&mut self) {
+        if self.voice_active && !self.space_deafened {
+            self.voice_wanted.deafened = !self.voice_wanted.deafened;
+            self.voice_status = None;
+            self.sync_voice();
+        }
+    }
+
+    fn effective_voice(&self) -> voice_control::Preferences {
+        voice_control::Preferences {
+            muted: self.voice_wanted.muted
+                || self.space_muted
+                || self.permission_muted
+                || !self.socket_ready,
+            deafened: self.voice_wanted.deafened || self.space_deafened,
+        }
+    }
+
+    fn sync_voice(&mut self) {
+        let effective = self.effective_voice();
+        self.voice_muted = effective.muted || effective.deafened;
+        self.voice_deafened = effective.deafened;
+        if let Some(control) = &self.voice_control {
+            control.send_if_modified(|current| {
+                if *current == Some(effective) {
+                    return false;
+                }
+                *current = Some(effective);
+                true
+            });
+        }
+        self.socket_control.send_if_modified(|state| {
+            let presence = self
+                .voice_channel
+                .as_ref()
+                .filter(|_| self.voice_active)
+                .map(|channel| socket::VoicePresence {
+                    channel: channel.clone(),
+                    muted: self.voice_applied.muted
+                        || self.voice_applied.deafened
+                        || self.space_muted
+                        || self.permission_muted,
+                    deafened: self.voice_applied.deafened || self.space_deafened,
+                });
+            if state.voice == presence {
+                return false;
+            }
+            state.voice = presence;
+            true
+        });
+    }
+
+    fn apply_voice(&mut self, event: voice_control::Event) {
+        match event {
+            voice_control::Event::Connected => {
+                self.voice_active = true;
+                self.voice_connecting = false;
+                self.voice_status = None;
+            }
+            voice_control::Event::Reconnecting => {
+                self.voice_status = Some("Переподключение к голосовому серверу…".into());
+            }
+            voice_control::Event::Reconnected => self.voice_status = None,
+            voice_control::Event::Applied {
+                requested,
+                preferences,
+                problem,
+            } => {
+                self.voice_applied = preferences;
+                if let Some(problem) = problem
+                    && requested == self.effective_voice()
+                {
+                    self.voice_status = Some(problem);
+                    if requested.muted != preferences.muted {
+                        self.voice_wanted.muted = preferences.muted;
+                    }
+                    if requested.deafened != preferences.deafened {
+                        self.voice_wanted.deafened = preferences.deafened;
+                    }
+                }
+            }
+            voice_control::Event::Ended(problem) => {
+                self.leave_voice();
+                self.voice_status = problem;
+            }
+        }
+        self.sync_voice();
     }
 
     fn load_spaces(&self) {
@@ -395,6 +619,7 @@ impl App {
         match event {
             socket::Event::Ready => {
                 self.socket_ready = true;
+                self.sync_voice();
                 if self.connected_once {
                     // Fetch authoritative history again after missing live updates.
                     self.channel_selection += 1;
@@ -406,9 +631,13 @@ impl App {
                 }
                 self.connected_once = true;
             }
-            socket::Event::Reconnecting => self.socket_ready = false,
+            socket::Event::Reconnecting => {
+                self.socket_ready = false;
+                self.sync_voice();
+            }
             socket::Event::AuthenticationFailed => {
                 self.socket_ready = false;
+                self.leave_voice();
                 self.status = Some("Сессия завершилась. Войдите снова.".into());
             }
             socket::Event::Changed(message) => self.upsert_message(message),
@@ -419,6 +648,35 @@ impl App {
                 if self.selected_channel.as_deref() == Some(&channel_id) {
                     self.messages.retain(|message| message.id != message_id);
                     self.deleted_messages.insert(message_id);
+                }
+            }
+            socket::Event::VoiceDisconnected { channel, reason } => {
+                if self.voice_channel.as_deref() == Some(&channel) {
+                    self.leave_voice();
+                    self.voice_status = Some(
+                        match reason.as_str() {
+                            "displaced" => {
+                                "Этот аккаунт подключился к голосовому каналу на другом устройстве."
+                            }
+                            "rejected" => "Сервер отклонил подключение к голосовому каналу.",
+                            _ => "Сервер завершил соединение с голосовым каналом.",
+                        }
+                        .into(),
+                    );
+                }
+            }
+            socket::Event::VoiceRestriction {
+                space,
+                restriction,
+                active,
+            } => {
+                if self.voice_space.as_deref() == Some(&space) {
+                    match restriction {
+                        socket::Restriction::Mute => self.space_muted = active,
+                        socket::Restriction::Deafen => self.space_deafened = active,
+                        socket::Restriction::SpeakPermission => self.permission_muted = active,
+                    }
+                    self.sync_voice();
                 }
             }
         }
@@ -526,6 +784,9 @@ impl App {
             Update::Socket { revision, event } if revision == self.socket_revision => {
                 self.update_socket(event);
             }
+            Update::Voice { revision, event } if revision == self.voice_revision => {
+                self.apply_voice(event)
+            }
             _ => {}
         }
     }
@@ -545,6 +806,23 @@ impl eframe::App for App {
             ctx.request_repaint();
         }
         ui::render(ctx, self);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        let voice = self.voice_task.take();
+        let socket = self.socket_task.take();
+        self.logout();
+        let _ = self.runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                let finish = |task: Option<JoinHandle<()>>| async move {
+                    if let Some(task) = task {
+                        let _ = task.await;
+                    }
+                };
+                tokio::join!(finish(voice), finish(socket));
+            })
+            .await
+        });
     }
 }
 

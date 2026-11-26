@@ -10,6 +10,7 @@ use crate::{App, api::User};
 const BASE: Color32 = Color32::from_rgb(11, 11, 16);
 const CHAT: Color32 = Color32::from_rgb(19, 19, 26);
 const SIDEBAR: Color32 = Color32::from_rgb(26, 26, 35);
+const CALL_PANEL: Color32 = Color32::from_rgb(23, 25, 35);
 const ELEVATED: Color32 = Color32::from_rgb(37, 37, 48);
 const INPUT: Color32 = Color32::from_rgb(17, 17, 24);
 const BORDER: Color32 = Color32::from_rgb(42, 42, 54);
@@ -243,6 +244,17 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
             }
         });
 
+    if app.voice_channel.is_some() || app.voice_connecting || app.voice_status.is_some() {
+        egui::TopBottomPanel::bottom("backspace-voice")
+            .frame(
+                Frame::NONE
+                    .fill(CALL_PANEL)
+                    .stroke(Stroke::new(1.0_f32, BORDER))
+                    .inner_margin(Margin::symmetric(13, 10)),
+            )
+            .show_inside(ui, |ui| voice_panel(ui, app));
+    }
+
     Frame::NONE
         .inner_margin(Margin::symmetric(15, 13))
         .show(ui, |ui| {
@@ -255,6 +267,7 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
 
     let mut to_space = None;
     let mut to_channel = None;
+    let mut to_voice = None;
     ScrollArea::vertical()
         .id_salt("backspace-sidebar-list")
         .show(ui, |ui| {
@@ -288,27 +301,39 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
                         ui.label(RichText::new("Нет каналов").color(SECONDARY));
                     }
                     for channel in &app.channels {
-                        let text_channel = channel.kind == "text";
-                        let title = if text_channel {
-                            format!("#  {}", channel.name)
-                        } else {
-                            format!("♫  {}", channel.name)
+                        let (prefix, is_voice) = match channel.kind.as_str() {
+                            "text" => ("#", false),
+                            "voice" => ("♫", true),
+                            _ => continue,
                         };
-                        let selected = app.selected_channel.as_deref() == Some(channel.id.as_str());
+                        let title = format!("{prefix}  {}", channel.name);
+                        let selected_channel = if is_voice {
+                            &app.voice_channel
+                        } else {
+                            &app.selected_channel
+                        };
+                        let selected = selected_channel.as_deref() == Some(channel.id.as_str());
+                        let enabled = !app.loading_channels
+                            && (!is_voice || (app.socket_ready && !app.voice_connecting));
                         let item = ui
                             .push_id((&channel.id, "channel"), |ui| {
-                                nav_item(
-                                    ui,
-                                    &title,
-                                    selected,
-                                    text_channel && !app.loading_channels,
-                                )
+                                nav_item(ui, &title, selected, enabled)
                             })
                             .inner;
                         if item.clicked() && !selected {
-                            to_channel = Some(channel.id.clone());
-                        } else if !text_channel {
-                            item.on_disabled_hover_text("Голосовой канал");
+                            if is_voice {
+                                to_voice = Some(channel.id.clone());
+                            } else {
+                                to_channel = Some(channel.id.clone());
+                            }
+                        } else if is_voice && !enabled {
+                            item.on_disabled_hover_text(if app.voice_connecting {
+                                "Подключение к голосовому каналу…"
+                            } else if !app.socket_ready {
+                                "Дождитесь соединения с сервером"
+                            } else {
+                                "Загрузка каналов…"
+                            });
                         }
                     }
                 });
@@ -319,6 +344,83 @@ fn sidebar(ui: &mut Ui, app: &mut App) {
     if let Some(channel) = to_channel {
         app.select_channel(channel);
     }
+    if let Some(channel) = to_voice {
+        app.join_voice(channel);
+    }
+}
+
+fn voice_panel(ui: &mut Ui, app: &mut App) {
+    if app.voice_connecting {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Подключение к звонку…").size(13.0));
+        });
+    } else if app.voice_channel.is_some() {
+        ui.label(
+            RichText::new("●  Голос подключён")
+                .size(13.0)
+                .strong()
+                .color(ONLINE),
+        );
+    }
+    if let Some(channel) = &app.voice_channel
+        && let Some(name) = app.channels.iter().find_map(|item| {
+            (item.id == *channel && item.kind == "voice").then_some(item.name.as_str())
+        })
+    {
+        ui.add(egui::Label::new(RichText::new(name).strong()).truncate())
+            .on_hover_text(name);
+    }
+    if let Some(status) = &app.voice_status {
+        ui.add(egui::Label::new(RichText::new(status).color(DANGER).size(13.0)).truncate())
+            .on_hover_text(status);
+    }
+
+    if app.voice_connecting {
+        if ui.add(Button::new("Отменить")).clicked() {
+            app.leave_voice();
+        }
+    } else if app.voice_channel.is_some() {
+        ui.horizontal_wrapped(|ui| {
+            let microphone_off = app.voice_muted || app.voice_deafened;
+            let microphone = ui
+                .add_enabled(!app.voice_deafened, call_toggle("Микрофон", microphone_off))
+                .on_hover_text(if microphone_off {
+                    "Включить микрофон"
+                } else {
+                    "Выключить микрофон"
+                })
+                .on_disabled_hover_text("Сначала включите звук");
+            if microphone.clicked() {
+                app.toggle_voice_mute();
+            }
+
+            if ui
+                .add(call_toggle("Звук", app.voice_deafened))
+                .on_hover_text(if app.voice_deafened {
+                    "Включить звук"
+                } else {
+                    "Выключить звук"
+                })
+                .clicked()
+            {
+                app.toggle_voice_deafen();
+            }
+
+            if ui
+                .add(Button::new(RichText::new("Отключиться").color(DANGER)))
+                .clicked()
+            {
+                app.leave_voice();
+            }
+        });
+    }
+}
+
+fn call_toggle(label: &str, off: bool) -> Button<'_> {
+    let state = if off { "выкл." } else { "вкл." };
+    let color = if off { DANGER } else { TEXT };
+    Button::new(RichText::new(format!("{label} {state}")).color(color))
 }
 
 fn section_label(ui: &mut Ui, label: &str) {

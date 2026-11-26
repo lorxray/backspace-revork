@@ -3,8 +3,15 @@ use std::{future::Future, time::Duration};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
-use tokio::time::{interval, sleep, timeout};
-use tokio_tungstenite::{connect_async, tungstenite::Message};
+use tokio::{
+    net::TcpStream,
+    sync::watch,
+    time::{interval, sleep, timeout},
+};
+use tokio_tungstenite::{
+    MaybeTlsStream, WebSocketStream, connect_async,
+    tungstenite::{Error, Message},
+};
 use url::Url;
 
 use crate::api::{ChatMessage, Session};
@@ -18,6 +25,35 @@ pub(crate) enum Event {
         channel_id: String,
         message_id: String,
     },
+    VoiceDisconnected {
+        channel: String,
+        reason: String,
+    },
+    VoiceRestriction {
+        space: String,
+        restriction: Restriction,
+        active: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Restriction {
+    Mute,
+    Deafen,
+    SpeakPermission,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoicePresence {
+    pub(crate) channel: String,
+    pub(crate) muted: bool,
+    pub(crate) deafened: bool,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Control {
+    pub(crate) voice: Option<VoicePresence>,
+    pub(crate) close: bool,
 }
 
 #[derive(Deserialize)]
@@ -36,6 +72,30 @@ enum Frame {
         channel_id: String,
         #[serde(rename = "messageId")]
         message_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoiceDisconnected {
+        channel_id: String,
+        user_id: String,
+        reason: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoiceSpaceMuted {
+        space_id: String,
+        user_id: String,
+        muted: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoiceSpaceDeafened {
+        space_id: String,
+        user_id: String,
+        deafened: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoicePermissionMuted {
+        space_id: String,
+        user_id: String,
+        muted: bool,
     },
     #[serde(other)]
     Other,
@@ -57,7 +117,55 @@ enum Outcome {
     Done,
 }
 
-async fn watch<F, Response>(url: &Url, token: &str, notify: &mut F) -> Outcome
+type Connection = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+async fn send_frame(socket: &mut Connection, frame: serde_json::Value) -> Result<(), Error> {
+    socket.send(Message::Text(frame.to_string().into())).await
+}
+
+async fn update_presence(
+    socket: &mut Connection,
+    previous: &mut Option<VoicePresence>,
+    next: Option<VoicePresence>,
+) -> Result<(), Error> {
+    if *previous == next {
+        return Ok(());
+    }
+    let channel_changed =
+        previous.as_ref().map(|state| &state.channel) != next.as_ref().map(|state| &state.channel);
+    if channel_changed && previous.is_some() {
+        send_frame(socket, json!({ "type": "voice_leave" })).await?;
+    }
+    if let Some(next) = &next {
+        if channel_changed {
+            send_frame(
+                socket,
+                json!({ "type": "voice_join", "channelId": next.channel }),
+            )
+            .await?;
+        }
+        send_frame(
+            socket,
+            json!({
+                "type": "voice_status",
+                "isMuted": next.muted,
+                "isDeafened": next.deafened,
+                "isCameraOn": false,
+                "isScreenSharing": false,
+            }),
+        )
+        .await?;
+    }
+    *previous = next;
+    Ok(())
+}
+
+async fn watch<F, Response>(
+    url: &Url,
+    session: &Session,
+    control: &mut watch::Receiver<Control>,
+    notify: &mut F,
+) -> Outcome
 where
     F: FnMut(Event) -> Response + Send,
     Response: Future<Output = bool> + Send,
@@ -68,7 +176,7 @@ where
     else {
         return retry(false);
     };
-    let auth = json!({ "type": "auth", "token": token, "client": "desktop" });
+    let auth = json!({ "type": "auth", "token": session.token, "client": "desktop" });
     if socket
         .send(Message::Text(auth.to_string().into()))
         .await
@@ -78,6 +186,7 @@ where
     }
 
     let mut ready = false;
+    let mut presence = None;
     let mut heartbeat = interval(Duration::from_secs(20));
     heartbeat.tick().await;
     let ready_deadline = sleep(Duration::from_secs(12));
@@ -85,6 +194,25 @@ where
     loop {
         let item = tokio::select! {
             item = socket.next() => item,
+            changed = control.changed() => {
+                if changed.is_err() {
+                    let _ = update_presence(&mut socket, &mut presence, None).await;
+                    let _ = socket.close(None).await;
+                    return Outcome::Done;
+                }
+                let state = control.borrow_and_update().clone();
+                if state.close {
+                    if ready {
+                        let _ = update_presence(&mut socket, &mut presence, None).await;
+                    }
+                    let _ = socket.close(None).await;
+                    return Outcome::Done;
+                }
+                if ready && update_presence(&mut socket, &mut presence, state.voice).await.is_err() {
+                    return retry(true);
+                }
+                continue;
+            }
             _ = &mut ready_deadline, if !ready => return retry(false),
             _ = heartbeat.tick(), if ready => {
                 if socket.send(Message::Text(r#"{"type":"ping"}"#.into())).await.is_err() {
@@ -100,6 +228,17 @@ where
             Message::Text(text) => match serde_json::from_str::<Frame>(&text) {
                 Ok(Frame::Ready) if !ready => {
                     ready = true;
+                    let state = control.borrow_and_update().clone();
+                    if state.close {
+                        let _ = socket.close(None).await;
+                        return Outcome::Done;
+                    }
+                    if update_presence(&mut socket, &mut presence, state.voice)
+                        .await
+                        .is_err()
+                    {
+                        return retry(true);
+                    }
                     Event::Ready
                 }
                 Ok(Frame::Error) if !ready => {
@@ -118,6 +257,49 @@ where
                     channel_id,
                     message_id,
                 },
+                Ok(Frame::VoiceDisconnected {
+                    channel_id,
+                    user_id,
+                    reason,
+                }) if ready && user_id == session.user.id => {
+                    if presence
+                        .as_ref()
+                        .is_some_and(|active| active.channel == channel_id)
+                    {
+                        presence = None;
+                    }
+                    Event::VoiceDisconnected {
+                        channel: channel_id,
+                        reason,
+                    }
+                }
+                Ok(Frame::VoiceSpaceMuted {
+                    space_id,
+                    user_id,
+                    muted,
+                }) if ready && user_id == session.user.id => Event::VoiceRestriction {
+                    space: space_id,
+                    restriction: Restriction::Mute,
+                    active: muted,
+                },
+                Ok(Frame::VoiceSpaceDeafened {
+                    space_id,
+                    user_id,
+                    deafened,
+                }) if ready && user_id == session.user.id => Event::VoiceRestriction {
+                    space: space_id,
+                    restriction: Restriction::Deafen,
+                    active: deafened,
+                },
+                Ok(Frame::VoicePermissionMuted {
+                    space_id,
+                    user_id,
+                    muted,
+                }) if ready && user_id == session.user.id => Event::VoiceRestriction {
+                    space: space_id,
+                    restriction: Restriction::SpeakPermission,
+                    active: muted,
+                },
                 _ => continue,
             },
             Message::Ping(_) => {
@@ -135,8 +317,11 @@ where
     }
 }
 
-pub(crate) async fn run<F, Response>(session: Session, mut notify: F)
-where
+pub(crate) async fn run<F, Response>(
+    session: Session,
+    mut control: watch::Receiver<Control>,
+    mut notify: F,
+) where
     F: FnMut(Event) -> Response + Send,
     Response: Future<Output = bool> + Send,
 {
@@ -145,7 +330,10 @@ where
     };
     let mut delay = Duration::from_secs(1);
     loop {
-        match watch(&url, &session.token, &mut notify).await {
+        if control.borrow().close {
+            break;
+        }
+        match watch(&url, &session, &mut control, &mut notify).await {
             Outcome::Done => break,
             Outcome::Retry { was_ready } => {
                 if !notify(Event::Reconnecting).await {

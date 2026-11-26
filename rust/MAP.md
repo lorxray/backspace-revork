@@ -8,7 +8,8 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | --- | --- | --- |
 | 1 | Sign in to a configured server, browse spaces and text channels, read history, send and receive messages | Implemented |
 | 1 | Parse and identify sticker tokens | Ported. 488 recorded cases match |
-| 2 | Voice rooms, devices, mute, deafen and reconnection | Planned |
+| 2 | Join and leave voice rooms, mute, deafen and signaling reconnection | Implemented. Loopback media and voice state tested |
+| 2 | Physical audio device testing and device selection | Open |
 | 3 | Camera, screen capture and system audio | Planned |
 | 4 | Direct messages, federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |

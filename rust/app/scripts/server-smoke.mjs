@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
+import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -17,6 +18,7 @@ const databasePath = path.join(scratch, 'backspace.db');
 const uploads = path.join(scratch, 'uploads');
 const serverDir = path.join(root, 'packages/server');
 let server;
+let livekit;
 
 async function reservePort() {
   const probe = createServer();
@@ -27,7 +29,42 @@ async function reservePort() {
   return port;
 }
 
-async function startServer(port) {
+async function waitForHttp(child, url, name) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (child.exitCode !== null) throw new Error(name + ' exited before becoming ready');
+    const response = await fetch(url, { signal: AbortSignal.timeout(500) }).catch(() => null);
+    if (response?.ok) return;
+    await sleep(150);
+  }
+  throw new Error(name + ' did not become ready');
+}
+
+async function startLiveKit(binary) {
+  const port = await reservePort();
+  let tcp;
+  do { tcp = await reservePort(); } while (tcp === port);
+  const udpProbe = createSocket('udp4');
+  udpProbe.bind(0, '127.0.0.1');
+  await once(udpProbe, 'listening');
+  const udp = udpProbe.address().port;
+  await new Promise(resolve => udpProbe.close(resolve));
+  const config = [
+    'port: ' + port,
+    'rtc:',
+    '  tcp_port: ' + tcp,
+    '  udp_port: ' + udp,
+    '  use_external_ip: false',
+    '  enable_loopback_candidate: true',
+  ].join('\n');
+  livekit = spawn(await realpath(path.resolve(binary)), [
+    '--dev', '--bind', '127.0.0.1', '--node-ip', '127.0.0.1', '--config-body', config,
+  ], { cwd: scratch, windowsHide: true, stdio: 'ignore' });
+  await once(livekit, 'spawn');
+  await waitForHttp(livekit, 'http://127.0.0.1:' + port, 'LiveKit fixture');
+  return 'ws://127.0.0.1:' + port;
+}
+
+async function startServer(port, mediaUrl) {
   const origin = 'http://127.0.0.1:' + port;
   await mkdir(uploads);
   server = spawn(process.execPath, ['--import', 'tsx/esm', 'src/index.ts'], {
@@ -48,20 +85,14 @@ async function startServer(port) {
       BACKSPACE_UPDATE_CHECK: '0',
       DISABLE_FEDERATION_WORKERS: '1',
       JWT_SECRET: randomBytes(32).toString('hex'),
-      LIVEKIT_URL: '',
-      LIVEKIT_API_KEY: '',
-      LIVEKIT_API_SECRET: '',
+      LIVEKIT_URL: mediaUrl ?? '',
+      LIVEKIT_API_KEY: mediaUrl ? 'devkey' : '',
+      LIVEKIT_API_SECRET: mediaUrl ? 'secret' : '',
     },
   });
   await once(server, 'spawn');
-  for (let attempt = 0; attempt < 80; attempt++) {
-    if (server.exitCode !== null) throw new Error('Backspace fixture exited before becoming ready');
-    const response = await fetch(origin + '/api/health', { signal: AbortSignal.timeout(500) })
-      .catch(() => null);
-    if (response?.ok) return origin;
-    await sleep(150);
-  }
-  throw new Error('Backspace fixture did not become ready');
+  await waitForHttp(server, origin + '/api/health', 'Backspace fixture');
+  return origin;
 }
 
 async function request(origin, route, { method = 'GET', token, body } = {}) {
@@ -102,7 +133,11 @@ function seedMessages(spaceId, channelId, userId) {
 }
 
 try {
-  const origin = await startServer(await reservePort());
+  const [option, executable, ...extra] = process.argv.slice(2);
+  assert.ok(!option || (option === '--livekit' && executable && !extra.length),
+    'usage: node rust/app/scripts/server-smoke.mjs [--livekit <livekit-server.exe>]');
+  const mediaUrl = executable ? await startLiveKit(executable) : null;
+  const origin = await startServer(await reservePort(), mediaUrl);
   const username = 'native_smoke_' + randomBytes(5).toString('hex');
   const password = 'NativeSmoke_' + randomBytes(12).toString('hex');
   const { token, user } = await request(origin, '/api/auth/register', {
@@ -115,11 +150,30 @@ try {
   const channel = channels.find(candidate => candidate.type === 'text' && candidate.name === 'general');
   assert.ok(channel, 'fixture contains a general text channel');
   seedMessages(spaceId, channel.id, user.id);
+  const voiceChannel = channels.find(candidate => candidate.type === 'voice');
+  let peerUsername = '';
+  let peerPassword = '';
+  if (mediaUrl) {
+    assert.ok(voiceChannel, 'fixture contains a voice channel');
+    peerUsername = 'native_peer_' + randomBytes(5).toString('hex');
+    peerPassword = 'NativePeer_' + randomBytes(12).toString('hex');
+    const peer = await request(origin, '/api/auth/register', {
+      method: 'POST',
+      body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
+    });
+    const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
+      method: 'POST', token,
+    });
+    await request(origin, '/api/spaces/' + spaceId + '/join', {
+      method: 'POST', token: peer.token, body: { inviteCode },
+    });
+  }
   const cargo = spawn('cargo', [
-    'test', '--locked', '--manifest-path', 'rust/app/Cargo.toml',
-    'isolated_server_native_chat_round_trip', '--', '--ignored', '--nocapture',
+    'test', '--locked',
+    mediaUrl ? 'isolated_server_native_' : 'isolated_server_native_chat_round_trip',
+    '--', '--ignored', '--nocapture', '--test-threads=1',
   ], {
-    cwd: root,
+    cwd: path.join(root, 'rust/app'),
     stdio: 'inherit',
     windowsHide: true,
     env: {
@@ -130,14 +184,20 @@ try {
       BACKSPACE_NATIVE_TEST_PASSWORD: password,
       BACKSPACE_NATIVE_TEST_SPACE: spaceId,
       BACKSPACE_NATIVE_TEST_CHANNEL: channel.id,
+      BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: mediaUrl ? voiceChannel.id : '',
+      BACKSPACE_NATIVE_TEST_PEER_USERNAME: peerUsername,
+      BACKSPACE_NATIVE_TEST_PEER_PASSWORD: peerPassword,
     },
   });
   const [code] = await once(cargo, 'exit');
   assert.equal(code, 0, 'native server integration test must pass');
 } finally {
-  if (server?.pid && server.exitCode === null && server.signalCode === null) {
-    server.kill();
-    await once(server, 'exit');
+  for (const child of [server, livekit]) {
+    if (child?.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = once(child, 'exit');
+      child.kill();
+      await exited;
+    }
   }
   const resolved = await realpath(scratch);
   assert.equal(path.dirname(resolved), tempRoot);
