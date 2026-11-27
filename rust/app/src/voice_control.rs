@@ -189,6 +189,12 @@ pub(crate) async fn run<F, Response>(
                     },
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
                     Some(CallEvent::SpeakersChanged) => Event::SpeakersChanged,
+                    Some(CallEvent::MicrophoneFailed(problem)) => {
+                        let requested = applied;
+                        let _ = call.set_muted(true, || false).await;
+                        applied.muted = true;
+                        Event::Applied { requested, preferences: applied, problem: Some(problem) }
+                    }
                     Some(CallEvent::Disconnected) | None => break Some("Соединение с голосовым каналом завершилось.".into()),
                 };
                 if !notify(event).await {

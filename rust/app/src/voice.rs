@@ -1,14 +1,25 @@
-use std::{sync::Arc, time::Duration};
+use std::{borrow::Cow, sync::Arc, time::Duration};
 
-use livekit::prelude::{
-    DataPacket, LocalAudioTrack, LocalTrack, PlatformAudio, RemoteTrack, RemoteTrackPublication,
-    RemoteVideoTrack, Room, RoomEvent, RoomOptions, TrackKind, TrackPublishOptions, TrackSource,
+use livekit::{
+    prelude::{
+        DataPacket, LocalAudioTrack, LocalTrack, PlatformAudio, RemoteTrack,
+        RemoteTrackPublication, RemoteVideoTrack, Room, RoomEvent, RoomOptions, TrackKind,
+        TrackPublishOptions, TrackSource,
+    },
+    rtc_engine::lk_runtime::LkRuntime,
+    webrtc::{
+        audio_source::native::NativeAudioSource,
+        peer_connection_factory::native::PeerConnectionFactoryExt,
+        prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource},
+    },
 };
 use tokio::sync::mpsc;
 
-use crate::audio_devices::{self, Selection};
+use crate::{
+    audio_capture::{self, AudioCapture, AudioFrames, CaptureError, CaptureMode},
+    audio_devices::{self, Selection},
+};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CallEvent {
     Reconnecting,
     Reconnected,
@@ -16,6 +27,7 @@ pub(crate) enum CallEvent {
     RemoteVideoChanged,
     SpeakersChanged,
     PublishPermissionsChanged,
+    MicrophoneFailed(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -40,16 +52,56 @@ pub(crate) struct Call {
     audio: PlatformAudio,
     devices: Selection,
     pub(crate) playback_problem: Option<String>,
-    microphone: Option<LocalAudioTrack>,
+    microphone: Option<Microphone>,
     muted: bool,
     deafened: bool,
     closed: bool,
     watched_video: Option<VideoTarget>,
 }
 
+struct Microphone {
+    track: LocalAudioTrack,
+    source: NativeAudioSource,
+    _capture: AudioCapture,
+    frames: AudioFrames,
+}
+
+impl Microphone {
+    async fn send_frame(&mut self) -> Result<(), String> {
+        let samples = self
+            .frames
+            .recv()
+            .await
+            .ok_or("Захват микрофона завершился.")?
+            .map_err(|error| format!("Захват микрофона прервался. {error}"))?;
+        let frame = AudioFrame {
+            data: Cow::Owned(samples),
+            sample_rate: audio_capture::SAMPLE_RATE,
+            num_channels: audio_capture::MICROPHONE_CHANNELS,
+            samples_per_channel: audio_capture::SAMPLES_PER_CHANNEL,
+        };
+        self.source
+            .capture_frame(&frame)
+            .await
+            .map_err(|error| format!("LiveKit не принял звук с микрофона. {error}"))
+    }
+}
+
+impl Drop for Microphone {
+    fn drop(&mut self) {
+        self.track.mute();
+        self.source.clear_buffer();
+    }
+}
+
 pub(crate) async fn connect(url: &str, token: &str, devices: Selection) -> Result<Call, String> {
     let audio = PlatformAudio::new()
         .map_err(|error| format!("Не удалось открыть звуковую подсистему Windows. {error}"))?;
+    // PlatformAudio enables both directions. Only WASAPI may open a microphone
+    // in Backspace. Keep the platform module enabled for playout.
+    LkRuntime::instance()
+        .pc_factory()
+        .set_adm_recording_enabled(false);
     let playback_problem = audio_devices::set_output(&audio, devices.output.as_deref())
         .err()
         .map(|error| error.to_string());
@@ -218,7 +270,20 @@ impl Call {
     }
 
     pub(crate) async fn next_event(&mut self) -> Option<CallEvent> {
-        while let Some(event) = self.events.recv().await {
+        loop {
+            let event = if let Some(microphone) = &mut self.microphone {
+                tokio::select! {
+                    event = self.events.recv() => event?,
+                    result = microphone.send_frame() => {
+                        if let Err(error) = result {
+                            return Some(CallEvent::MicrophoneFailed(error));
+                        }
+                        continue;
+                    }
+                }
+            } else {
+                self.events.recv().await?
+            };
             match event {
                 RoomEvent::TrackPublished {
                     publication,
@@ -280,7 +345,6 @@ impl Call {
                 _ => {}
             }
         }
-        None
     }
 
     pub(crate) async fn close(mut self) -> Result<(), String> {
@@ -337,13 +401,10 @@ impl Call {
         }
     }
 
-    fn silence_microphone(&self) {
-        if let Some(microphone) = &self.microphone {
-            microphone.mute();
-        }
-        if self.audio.is_recording_initialized() {
-            let _ = self.audio.stop_recording();
-        }
+    fn silence_microphone(&mut self) -> Option<LocalAudioTrack> {
+        self.microphone
+            .take()
+            .map(|microphone| microphone.track.clone())
     }
 
     async fn sync_microphone(
@@ -352,14 +413,12 @@ impl Call {
         wants_microphone: impl Fn() -> bool,
     ) -> Result<(), String> {
         if silent {
-            self.silence_microphone();
-            if let Some(track) = &self.microphone {
-                let local = self.room.local_participant();
-                if local.get_track_publication(&track.sid()).is_none()
-                    || local.unpublish_track(&track.sid()).await.is_ok()
-                {
-                    self.microphone = None;
-                }
+            if let Some(track) = self.silence_microphone() {
+                let _ = self
+                    .room
+                    .local_participant()
+                    .unpublish_track(&track.sid())
+                    .await;
             }
             return Ok(());
         }
@@ -370,35 +429,44 @@ impl Call {
         if !wants_microphone() {
             return Err("Включение микрофона отменено.".into());
         }
-        let local = self.room.local_participant();
-        let input = self.devices.input.as_deref();
-        if self.audio.is_recording_initialized() {
-            audio_devices::switch_input(&self.audio, input)
-        } else {
-            audio_devices::set_input(&self.audio, input)
-        }
-        .map_err(|error| error.to_string())?;
-        if let Err(error) = self.audio.start_recording() {
-            self.silence_microphone();
-            return Err(format!(
-                "Windows не смогла запустить микрофон. Проверьте выбранный вход и разрешение для классических приложений. {error}"
-            ));
-        }
-        if let Some(track) = &self.microphone
-            && local.get_track_publication(&track.sid()).is_some()
-        {
-            if !wants_microphone() {
-                self.silence_microphone();
-                return Err("Включение микрофона отменено.".into());
-            }
-            track.unmute();
+        if self.microphone.is_some() {
             return Ok(());
         }
 
-        let track = LocalAudioTrack::create_audio_track("microphone", self.audio.rtc_source());
+        let (capture, frames) =
+            AudioCapture::start(CaptureMode::Microphone(self.devices.input.clone()))
+                .await
+                .map_err(|error| match error {
+                    CaptureError::InputUnavailable | CaptureError::DefaultInputUnavailable => {
+                        error.to_string()
+                    }
+                    _ => format!("Не удалось открыть микрофон Windows. {error}"),
+                })?;
+        self.publish_microphone(capture, frames, wants_microphone)
+            .await
+    }
+
+    pub(crate) async fn publish_microphone(
+        &mut self,
+        capture: AudioCapture,
+        mut frames: AudioFrames,
+        wants_microphone: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        let local = self.room.local_participant();
+        if !wants_microphone() || !microphone_allowed(&self.room) {
+            return Err("Включение микрофона отменено.".into());
+        }
+        let source = NativeAudioSource::new(
+            AudioSourceOptions::default(),
+            audio_capture::SAMPLE_RATE,
+            audio_capture::MICROPHONE_CHANNELS,
+            40,
+        );
+        let track = LocalAudioTrack::create_audio_track(
+            "microphone",
+            RtcAudioSource::Native(source.clone()),
+        );
         track.mute();
-        // Track the pending source so cancelling the join or publish still stops recording.
-        self.microphone = Some(track.clone());
         let options = TrackPublishOptions {
             source: TrackSource::Microphone,
             ..TrackPublishOptions::default()
@@ -407,18 +475,28 @@ impl Call {
             .publish_track(LocalTrack::Audio(track.clone()), options)
             .await
         {
-            self.silence_microphone();
-            self.microphone = None;
             return Err(format!("LiveKit не смог опубликовать микрофон. {error}"));
         }
         if !wants_microphone() || !microphone_allowed(&self.room) {
-            self.silence_microphone();
-            if local.unpublish_track(&track.sid()).await.is_ok() {
-                self.microphone = None;
-            }
+            drop(capture);
+            let _ = local.unpublish_track(&track.sid()).await;
             return Err("Включение микрофона отменено.".into());
         }
+        // Drop the startup buffer. Only forward samples from an active track.
+        while let Ok(result) = frames.try_recv() {
+            if let Err(error) = result {
+                drop(capture);
+                let _ = local.unpublish_track(&track.sid()).await;
+                return Err(format!("Захват микрофона прервался. {error}"));
+            }
+        }
         track.unmute();
+        self.microphone = Some(Microphone {
+            track,
+            source,
+            _capture: capture,
+            frames,
+        });
         Ok(())
     }
 }

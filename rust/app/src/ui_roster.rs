@@ -109,7 +109,7 @@ fn hex_color(color: &str) -> Option<Color32> {
 }
 
 impl Member {
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         self.nickname
             .as_deref()
             .filter(|value| !value.trim().is_empty())

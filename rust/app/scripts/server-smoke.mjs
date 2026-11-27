@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { createSocket } from 'node:dgram';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -167,9 +167,13 @@ try {
     method: 'POST',
     body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
   });
-  const mediaChannels = {};
+  const mediaEnvironment = {};
   if (mediaUrl) {
     assert.ok(voiceChannel, 'fixture contains a voice channel');
+    await copyFile(path.join(root, 'rust/app/assets/logo-mark.png'), path.join(uploads, 'fixture-avatar.png'));
+    await request(origin, '/api/users/@me', {
+      method: 'PATCH', token, body: { avatar: '/api/uploads/fixture-avatar.png' },
+    });
     const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
       method: 'POST', token,
     });
@@ -178,11 +182,23 @@ try {
     });
     // Each WebRTC scenario gets its own room, so transport teardown from the
     // previous scenario cannot disconnect the next participant with that identity.
-    for (const kind of ['AUDIO', 'CAMERA', 'SCREEN']) {
+    for (const kind of ['AUDIO', 'CAMERA', 'MICROPHONE', 'SCREEN']) {
       const channel = await request(origin, '/api/spaces/' + spaceId + '/channels', {
         method: 'POST', token, body: { type: 'voice', name: 'native-test-' + kind.toLowerCase() },
       });
-      mediaChannels['BACKSPACE_NATIVE_TEST_' + kind + '_CHANNEL'] = channel.id;
+      if (kind === 'MICROPHONE') {
+        const [publisher, listener] = await Promise.all([token, peer.token].map(token =>
+          request(origin, '/api/livekit/token', {
+            method: 'POST', token, body: { channelId: channel.id },
+          }),
+        ));
+        assert.equal(publisher.url, listener.url);
+        mediaEnvironment.BACKSPACE_NATIVE_TEST_MICROPHONE_URL = publisher.url;
+        mediaEnvironment.BACKSPACE_NATIVE_TEST_MICROPHONE_PUBLISHER_TOKEN = publisher.token;
+        mediaEnvironment.BACKSPACE_NATIVE_TEST_MICROPHONE_LISTENER_TOKEN = listener.token;
+      } else {
+        mediaEnvironment['BACKSPACE_NATIVE_TEST_' + kind + '_CHANNEL'] = channel.id;
+      }
     }
   }
   const cargo = spawn('cargo', [
@@ -204,7 +220,7 @@ try {
       BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: mediaUrl ? voiceChannel.id : '',
       BACKSPACE_NATIVE_TEST_PEER_USERNAME: peerUsername,
       BACKSPACE_NATIVE_TEST_PEER_PASSWORD: peerPassword,
-      ...mediaChannels,
+      ...mediaEnvironment,
     },
   });
   const [code] = await once(cargo, 'exit');

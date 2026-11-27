@@ -10,47 +10,69 @@ use std::{
 
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
-use wasapi::{AudioClient, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use wasapi::{
+    AudioClient, AudioClientProperties, DeviceEnumerator, DeviceState, Direction, SampleType,
+    StreamCategory, StreamMode, WasapiError, WaveFormat,
+};
 
 pub(crate) const SAMPLE_RATE: u32 = 48_000;
-pub(crate) const CHANNELS: u32 = 2;
+pub(crate) const SYSTEM_CHANNELS: u32 = 2;
+pub(crate) const MICROPHONE_CHANNELS: u32 = 1;
 pub(crate) const SAMPLES_PER_CHANNEL: u32 = SAMPLE_RATE / 100;
-const SAMPLES_PER_FRAME: usize = (SAMPLES_PER_CHANNEL * CHANNELS) as usize;
 const BYTES_PER_SAMPLE: usize = size_of::<i16>();
 const FRAME_QUEUE: usize = 6;
 
-pub(crate) enum LoopbackMode {
+pub(crate) enum CaptureMode {
+    Microphone(Option<String>),
     ExcludeBackspace,
     #[cfg(test)]
     IncludeProcess(std::num::NonZeroU32),
 }
 
 #[derive(Debug, Error)]
-pub(crate) enum SystemAudioError {
-    #[error("Не удалось запустить захват системного звука: {0}")]
+pub(crate) enum CaptureError {
+    #[error("Не удалось запустить захват звука: {0}")]
     Worker(#[from] std::io::Error),
     #[error("WASAPI: {0}")]
     Windows(#[from] WasapiError),
-    #[error("Windows не ответила на запрос захвата системного звука")]
+    #[error("Windows не ответила на запрос захвата звука")]
     StartupTimeout,
-    #[error("Захват системного звука завершился при запуске")]
+    #[error("Захват звука завершился при запуске")]
     StartupStopped,
-    #[error("WASAPI вернул слишком большой пакет системного звука")]
+    #[error("WASAPI вернул слишком большой пакет звука")]
     InvalidPacket,
+    #[error("Устройство ввода Windows по умолчанию не найдено.")]
+    DefaultInputUnavailable,
+    #[error("Выбранное устройство ввода Windows недоступно.")]
+    InputUnavailable,
 }
 
 /// Dropping the guard requests stop. Consumers should discard its queued frames
-/// when the user stops sharing, even if a producer was already filling a frame.
-pub(crate) struct SystemAudioCapture {
+/// after dropping it, even if a producer was already filling a frame.
+pub(crate) struct AudioCapture {
     cancelled: Arc<AtomicBool>,
 }
 
-impl SystemAudioCapture {
-    /// Start only after the user has chosen the full display and explicitly
-    /// allowed sharing system audio. There is no default-endpoint fallback.
-    pub(crate) async fn start(
-        mode: LoopbackMode,
-    ) -> Result<(Self, mpsc::Receiver<Result<Vec<i16>, SystemAudioError>>), SystemAudioError> {
+pub(crate) type AudioFrames = mpsc::Receiver<Result<Vec<i16>, CaptureError>>;
+
+impl AudioCapture {
+    #[cfg(test)]
+    pub(crate) fn fixture_channel() -> (
+        Self,
+        AudioFrames,
+        mpsc::Sender<Result<Vec<i16>, CaptureError>>,
+    ) {
+        let (sender, receiver) = mpsc::channel(FRAME_QUEUE);
+        (
+            Self {
+                cancelled: Arc::new(AtomicBool::new(false)),
+            },
+            receiver,
+            sender,
+        )
+    }
+
+    pub(crate) async fn start(mode: CaptureMode) -> Result<(Self, AudioFrames), CaptureError> {
         let (ready, wait_ready) = oneshot::channel();
         let (frames, receiver) = mpsc::channel(FRAME_QUEUE);
         let guard = Self {
@@ -58,7 +80,7 @@ impl SystemAudioCapture {
         };
         let cancelled = Arc::clone(&guard.cancelled);
         thread::Builder::new()
-            .name("backspace-system-audio".into())
+            .name("backspace-audio-capture".into())
             .spawn(move || {
                 let mut ready = Some(ready);
                 if let Err(error) = record(mode, &cancelled, &frames, &mut ready) {
@@ -71,22 +93,22 @@ impl SystemAudioCapture {
             })?;
         tokio::time::timeout(Duration::from_secs(5), wait_ready)
             .await
-            .map_err(|_| SystemAudioError::StartupTimeout)?
-            .map_err(|_| SystemAudioError::StartupStopped)??;
+            .map_err(|_| CaptureError::StartupTimeout)?
+            .map_err(|_| CaptureError::StartupStopped)??;
         Ok((guard, receiver))
     }
 }
 
-impl Drop for SystemAudioCapture {
+impl Drop for AudioCapture {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
 }
 
-struct ComApartment;
+pub(crate) struct ComApartment;
 
 impl ComApartment {
-    fn new() -> Result<Self, WasapiError> {
+    pub(crate) fn new() -> Result<Self, WasapiError> {
         wasapi::initialize_mta().ok()?;
         Ok(Self)
     }
@@ -98,32 +120,59 @@ impl Drop for ComApartment {
     }
 }
 
-fn pcm_format() -> WaveFormat {
+fn pcm_format(channels: u32) -> WaveFormat {
     WaveFormat::new(
         16,
         16,
         SampleType::Int,
         SAMPLE_RATE as usize,
-        CHANNELS as usize,
+        channels as usize,
         None,
     )
 }
 
-fn record(
-    mode: LoopbackMode,
-    cancelled: &AtomicBool,
-    frames: &mpsc::Sender<Result<Vec<i16>, SystemAudioError>>,
-    ready: &mut Option<oneshot::Sender<Result<(), SystemAudioError>>>,
-) -> Result<(), SystemAudioError> {
-    let _apartment = ComApartment::new()?;
-    let (pid, include_tree) = match mode {
-        LoopbackMode::ExcludeBackspace => (std::process::id(), false),
-        #[cfg(test)]
-        LoopbackMode::IncludeProcess(pid) => (pid.get(), true),
+fn microphone_client(id: Option<&str>) -> Result<AudioClient, CaptureError> {
+    let enumerator = DeviceEnumerator::new()?;
+    let device = match id {
+        Some(id) => enumerator
+            .get_device(id)
+            .map_err(|_| CaptureError::InputUnavailable)?,
+        None => enumerator
+            .get_default_device(Direction::Capture)
+            .map_err(|_| CaptureError::DefaultInputUnavailable)?,
     };
-    let mut client = AudioClient::new_application_loopback_client(pid, include_tree)?;
+    if device.get_direction() != Direction::Capture || device.get_state()? != DeviceState::Active {
+        return Err(CaptureError::InputUnavailable);
+    }
+    let client = device.get_iaudioclient()?;
+    let _ = client
+        .set_properties(AudioClientProperties::new().set_category(StreamCategory::Communications));
+    Ok(client)
+}
+
+fn record(
+    mode: CaptureMode,
+    cancelled: &AtomicBool,
+    frames: &mpsc::Sender<Result<Vec<i16>, CaptureError>>,
+    ready: &mut Option<oneshot::Sender<Result<(), CaptureError>>>,
+) -> Result<(), CaptureError> {
+    let _apartment = ComApartment::new()?;
+    let (mut client, channels) = match mode {
+        CaptureMode::Microphone(id) => (microphone_client(id.as_deref())?, MICROPHONE_CHANNELS),
+        CaptureMode::ExcludeBackspace => (
+            AudioClient::new_application_loopback_client(std::process::id(), false)?,
+            SYSTEM_CHANNELS,
+        ),
+        #[cfg(test)]
+        CaptureMode::IncludeProcess(pid) => (
+            AudioClient::new_application_loopback_client(pid.get(), true)?,
+            SYSTEM_CHANNELS,
+        ),
+    };
+    let bytes_per_frame = channels as usize * BYTES_PER_SAMPLE;
+    let samples_per_frame = (SAMPLES_PER_CHANNEL * channels) as usize;
     client.initialize_client(
-        &pcm_format(),
+        &pcm_format(channels),
         Direction::Capture,
         StreamMode::EventsShared {
             autoconvert: true,
@@ -138,9 +187,9 @@ fn record(
     }
     client.start_stream()?;
     let started = ready.take().is_some_and(|ready| ready.send(Ok(())).is_ok());
-    let read = || -> Result<(), SystemAudioError> {
+    let read = || -> Result<(), CaptureError> {
         let mut packet = Vec::new();
-        let mut pending = VecDeque::with_capacity(SAMPLES_PER_FRAME * 2);
+        let mut pending = VecDeque::with_capacity(samples_per_frame * 2);
         while !cancelled.load(Ordering::Acquire) && !frames.is_closed() {
             // An idle render graph need not signal, so return to the stop and
             // device checks periodically even when there is no audio.
@@ -154,18 +203,18 @@ fn record(
                     break;
                 }
                 if count > SAMPLE_RATE {
-                    return Err(SystemAudioError::InvalidPacket);
+                    return Err(CaptureError::InvalidPacket);
                 }
-                packet.resize(count as usize * CHANNELS as usize * BYTES_PER_SAMPLE, 0);
+                packet.resize(count as usize * bytes_per_frame, 0);
                 let (count, info) = input.read_from_device(&mut packet)?;
                 if info.flags.data_discontinuity {
                     pending.clear();
                 }
-                let length = count as usize * CHANNELS as usize * BYTES_PER_SAMPLE;
+                let length = count as usize * bytes_per_frame;
                 let (bytes, _) = packet[..length].as_chunks::<BYTES_PER_SAMPLE>();
                 pending.extend(bytes.iter().copied().map(i16::from_le_bytes));
-                while pending.len() >= SAMPLES_PER_FRAME && !cancelled.load(Ordering::Acquire) {
-                    let frame = pending.drain(..SAMPLES_PER_FRAME).collect();
+                while pending.len() >= samples_per_frame && !cancelled.load(Ordering::Acquire) {
+                    let frame = pending.drain(..samples_per_frame).collect();
                     if let Err(mpsc::error::TrySendError::Closed(_)) = frames.try_send(Ok(frame)) {
                         return Ok(());
                     }
@@ -175,7 +224,7 @@ fn record(
         Ok(())
     };
     let result = if started { read() } else { Ok(()) };
-    let stop = client.stop_stream().map_err(SystemAudioError::from);
+    let stop = client.stop_stream().map_err(CaptureError::from);
     result.and(stop)
 }
 
@@ -185,12 +234,34 @@ mod tests {
 
     use super::*;
 
-    fn play_fixture() -> Result<(), SystemAudioError> {
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore = "briefly opens the physical Windows default microphone without saving audio"]
+    async fn windows_default_microphone_delivers_pcm() {
+        let count = tokio::time::timeout(Duration::from_millis(1800), async {
+            let (_capture, mut frames) = AudioCapture::start(CaptureMode::Microphone(None))
+                .await
+                .expect("open the default Windows microphone");
+            for _ in 0..10 {
+                let samples = frames
+                    .recv()
+                    .await
+                    .expect("the microphone is still open")
+                    .expect("read a microphone packet");
+                assert_eq!(samples.len(), SAMPLES_PER_CHANNEL as usize);
+            }
+            10
+        })
+        .await
+        .expect("the Windows microphone supplies frames within two seconds");
+        println!("Received {count} microphone PCM frames at {SAMPLE_RATE} Hz.");
+    }
+
+    fn play_fixture() -> Result<(), CaptureError> {
         let _apartment = ComApartment::new()?;
         let output = wasapi::DeviceEnumerator::new()?.get_default_device(Direction::Render)?;
         let mut client = output.get_iaudioclient()?;
         client.initialize_client(
-            &pcm_format(),
+            &pcm_format(SYSTEM_CHANNELS),
             Direction::Render,
             StreamMode::PollingShared {
                 autoconvert: true,
@@ -214,7 +285,7 @@ mod tests {
             let available = client.get_available_space_in_frames()? as usize;
             let length = remaining
                 .len()
-                .min(available * CHANNELS as usize * BYTES_PER_SAMPLE);
+                .min(available * SYSTEM_CHANNELS as usize * BYTES_PER_SAMPLE);
             if length > 0 {
                 speaker.write_to_device(&remaining[..length], None)?;
                 remaining = &remaining[length..];
@@ -231,7 +302,7 @@ mod tests {
         let (cosine, sine) = samples
             .iter()
             .skip(channel)
-            .step_by(CHANNELS as usize)
+            .step_by(SYSTEM_CHANNELS as usize)
             .enumerate()
             .fold((0.0, 0.0), |(cosine, sine), (index, &sample)| {
                 let (s, c) = (TAU * frequency * index as f64 / f64::from(SAMPLE_RATE)).sin_cos();
@@ -244,16 +315,18 @@ mod tests {
     #[ignore = "requires Windows process loopback and plays a quiet 250 ms fixture tone"]
     async fn wasapi_process_only_captures_two_fixture_tones() {
         let process = NonZeroU32::new(std::process::id()).expect("test process PID is nonzero");
-        let (capture, mut frames) =
-            SystemAudioCapture::start(LoopbackMode::IncludeProcess(process))
-                .await
-                .expect("open process-scoped WASAPI loopback");
+        let (capture, mut frames) = AudioCapture::start(CaptureMode::IncludeProcess(process))
+            .await
+            .expect("open process-scoped WASAPI loopback");
         let playback = tokio::task::spawn_blocking(play_fixture);
         tokio::time::timeout(Duration::from_secs(4), async {
             let mut received = 0;
             while let Some(frame) = frames.recv().await {
                 let samples = frame.expect("read a process loopback frame");
-                assert_eq!(samples.len(), SAMPLES_PER_FRAME);
+                assert_eq!(
+                    samples.len(),
+                    (SAMPLES_PER_CHANNEL * SYSTEM_CHANNELS) as usize
+                );
                 let left = tone_level(&samples, 0, 700.0);
                 let right = tone_level(&samples, 1, 1100.0);
                 if left > 5.0 && right > 5.0 {

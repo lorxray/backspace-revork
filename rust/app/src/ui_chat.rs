@@ -87,9 +87,17 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                                 ui.label(RichText::new("#").size(20.0).color(TERTIARY));
                             }
                             ChatKind::Direct => {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                                person_icon(ui, rect, TERTIARY);
+                                if let Some(partner) =
+                                    current_direct(app).and_then(|(dialog, viewer)| {
+                                        dialog.members.iter().find(|user| user.id != viewer.id)
+                                    })
+                                {
+                                    user_avatar(ui, app, partner, 26.0);
+                                } else {
+                                    let (rect, _) =
+                                        ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                                    person_icon(ui, rect, TERTIARY);
+                                }
                             }
                         }
                     }

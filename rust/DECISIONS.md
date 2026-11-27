@@ -20,6 +20,9 @@ The voice milestone uses the official LiveKit Rust SDK with approval to link
 libwebrtc. The client uses the Windows audio defaults and starts voice rooms
 muted. The isolated test verifies signaling and decoded audio against the
 LiveKit 1.9.11 version Backspace ships.
+Windows WASAPI supplies mono PCM to a LiveKit microphone track. LiveKit's
+platform audio module handles playback. The client opens microphone capture
+after the user enables it and stops it when the microphone is muted.
 The screen and system-audio milestone can use Windows Graphics Capture and WASAPI
 and publish distinct video and audio tracks in LiveKit. [LiveKit SDK](https://github.com/livekit/rust-sdks) ·
 [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) ·

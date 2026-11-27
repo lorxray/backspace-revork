@@ -19,10 +19,11 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
+use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space, User};
 use crate::direct::Directory;
 
 mod api;
+mod audio_capture;
 mod audio_devices;
 mod camera_capture;
 mod camera_share;
@@ -41,7 +42,6 @@ mod screen_smoke;
 #[cfg(test)]
 mod server_smoke;
 mod socket;
-mod system_audio;
 mod ui;
 mod ui_assets;
 mod ui_audio_devices;
@@ -51,6 +51,7 @@ mod ui_navigation;
 mod ui_roster;
 mod voice;
 mod voice_control;
+mod voice_roster;
 #[cfg(test)]
 mod voice_smoke;
 
@@ -178,6 +179,8 @@ pub(crate) struct App {
     voice_task: Option<JoinHandle<()>>,
     voice_control: Option<watch::Sender<Option<voice_control::Preferences>>>,
     voice_revision: u64,
+    pub(crate) voice_roster: voice_roster::VoiceRoster,
+    updated_profiles: HashMap<String, User>,
     voice_active: bool,
     voice_space: Option<String>,
     voice_wanted: voice_control::Preferences,
@@ -259,6 +262,8 @@ impl App {
             voice_task: None,
             voice_control: None,
             voice_revision: 0,
+            voice_roster: voice_roster::VoiceRoster::default(),
+            updated_profiles: HashMap::new(),
             voice_active: false,
             voice_space: None,
             voice_wanted: voice_control::Preferences::default(),
@@ -380,6 +385,8 @@ impl App {
         self.space_details = None;
         self.loading_space_details = false;
         self.ui_images = ui_assets::ProfileImages::default();
+        self.voice_roster = voice_roster::VoiceRoster::default();
+        self.updated_profiles.clear();
         self.direct = Directory::default();
         self.chat_kind = ChatKind::Channel;
         self.messages.clear();
@@ -404,6 +411,7 @@ impl App {
         }
         self.socket_revision += 1;
         self.socket_ready = false;
+        self.voice_roster = voice_roster::VoiceRoster::default();
         self.status = None;
         let revision = self.socket_revision;
         let session_id = self.session_id;
@@ -598,6 +606,10 @@ impl App {
         self.media_room
             .as_ref()
             .is_some_and(|room| room.local_participant().is_speaking())
+    }
+
+    pub(crate) fn microphone_starting(&self) -> bool {
+        !self.voice_muted && self.voice_applied.muted
     }
 
     fn audio_settings(&mut self, ctx: &egui::Context) {
@@ -1096,6 +1108,10 @@ impl App {
         )
     }
 
+    pub(crate) fn current_profile<'a>(&'a self, user: &'a User) -> &'a User {
+        self.updated_profiles.get(&user.id).unwrap_or(user)
+    }
+
     pub(crate) fn send_message(&mut self) {
         if self.sending || self.draft.trim().is_empty() {
             return;
@@ -1180,9 +1196,14 @@ impl App {
 
     fn update_socket(&mut self, event: socket::Event) {
         match event {
-            socket::Event::Ready(commands) => {
+            socket::Event::Ready {
+                commands,
+                voice,
+                spaces,
+            } => {
                 self.socket_ready = true;
                 self.dm_commands = Some(commands);
+                self.voice_roster.reset(voice, spaces);
                 self.sync_voice();
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
                     self.load_direct_channels();
@@ -1200,6 +1221,7 @@ impl App {
             }
             socket::Event::Reconnecting => {
                 self.socket_ready = false;
+                self.voice_roster = voice_roster::VoiceRoster::default();
                 self.dm_commands = None;
                 self.drop_dm_call();
                 self.stop_screen_share();
@@ -1208,6 +1230,7 @@ impl App {
             }
             socket::Event::AuthenticationFailed => {
                 self.socket_ready = false;
+                self.voice_roster = voice_roster::VoiceRoster::default();
                 self.dm_commands = None;
                 self.drop_dm_call();
                 self.leave_voice();
@@ -1228,6 +1251,44 @@ impl App {
             }
             socket::Event::Direct(event) => self.apply_direct_event(event),
             socket::Event::DirectCall(event) => self.apply_dm_call(event),
+            socket::Event::UserUpdated(user) => {
+                self.updated_profiles.insert(user.id.clone(), user);
+            }
+            socket::Event::MemberChanged { space, member } => {
+                if let Some(details) = &mut self.space_details
+                    && details.id == space
+                {
+                    if let Some(current) = details
+                        .members
+                        .iter_mut()
+                        .find(|item| item.user_id == member.user_id)
+                    {
+                        *current = member;
+                    } else {
+                        details.members.push(member);
+                    }
+                }
+            }
+            socket::Event::MemberLeft { space, user } => {
+                if let Some(details) = &mut self.space_details
+                    && details.id == space
+                {
+                    details.members.retain(|member| member.user_id != user);
+                }
+            }
+            socket::Event::VoiceOccupant {
+                channel,
+                user,
+                action,
+            } => {
+                self.voice_roster.update(channel, user, action);
+            }
+            socket::Event::VoiceStatus { user, status } => {
+                self.voice_roster.set_status(user, status);
+            }
+            socket::Event::SpaceVoice { space, voice } => {
+                self.voice_roster.replace_space(&space, voice);
+            }
             socket::Event::Presence { user_id, status } => {
                 if let Some(member) = self.space_details.as_mut().and_then(|details| {
                     details
@@ -1332,6 +1393,8 @@ impl App {
                 self.loading_channels = false;
                 match result {
                     Ok(channels) => {
+                        self.voice_roster
+                            .remember_space(&space, channels.iter().map(|channel| &channel.id));
                         let chosen = self
                             .selected_channel
                             .clone()

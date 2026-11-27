@@ -8,7 +8,9 @@ The text workflow and voice room lifecycle have been tested against a loopback
 Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two
 native participants. The Windows client lists inputs and outputs in its audio
 settings and reports microphone permissions and device errors in the call dock.
-Physical microphone capture and speaker playback need a manual run.
+WASAPI opened the default Windows microphone and supplied audio frames locally.
+The microphone track sent generated samples to a second LiveKit participant.
+Microphone-to-speaker playback with a real call still needs a manual run.
 The [sticker validator](stickers-rs/README.md) matches its recorded
 TypeScript behavior in 488 cases.
 
@@ -28,3 +30,7 @@ first-message delivery, history pagination, draft isolation, and reconnect.
 The phone button opens a call between accounts on the same server. The
 integration test covers ringing, cancellation, decline, answering, a missing
 input device during the call, and hangup on both clients.
+
+The channel sidebar uses Backspace's initial voice snapshot and live updates.
+An integration test sees a participant and their uploaded avatar before joining
+voice, then sees their deafen and leave updates.

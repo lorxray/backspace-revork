@@ -1,12 +1,13 @@
 use eframe::egui::{
     self, Align, Align2, Atom, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText,
-    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType, pos2,
+    vec2,
 };
 use livekit::prelude::TrackSource;
 
 use crate::{
     App, ChatKind, SharePhase,
-    api::{Channel, Space},
+    api::{Channel, Space, User},
     dm_call,
     ui::{
         ACCENT, BORDER, DANGER, ELEVATED, ONLINE, SECONDARY, SIDEBAR, TEXT, display_name, initials,
@@ -356,7 +357,89 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> bool {
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, &channel.name));
     let response = response.on_hover_text(&channel.name);
+    if voice {
+        voice_occupants(ui, app, &channel.id);
+    }
     enabled && response.clicked() && !active
+}
+
+fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
+    for id in app.voice_roster.occupants(channel) {
+        let member = app
+            .space_details
+            .as_ref()
+            .and_then(|space| space.members.iter().find(|member| &member.user_id == id));
+        let own = app
+            .session
+            .as_ref()
+            .map(|session| &session.user)
+            .filter(|user| &user.id == id);
+        let user = member.map(|member| &member.user.account).or(own);
+        let name = member.map_or_else(
+            || user.map_or("Участник", display_name),
+            |member| member.name(),
+        );
+        let status = app.voice_roster.status(id);
+        let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+        let row = Rect::from_min_max(
+            row.left_top() + vec2(34.0, 0.0),
+            row.right_bottom() - vec2(6.0, 0.0),
+        );
+        let mut content = ui.new_child(
+            UiBuilder::new()
+                .id_salt(("voice-occupant", channel, id))
+                .max_rect(row)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        if let Some(user) = user {
+            user_avatar(&mut content, app, user, 20.0);
+        } else {
+            let (avatar, _) = content.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            content
+                .painter()
+                .circle_filled(avatar.center(), 10.0, ELEVATED);
+        }
+        let indicators = [
+            (
+                status.is_deafened,
+                Control::Headphones(true),
+                "Звук выключен",
+            ),
+            (
+                status.is_muted && !status.is_deafened,
+                Control::Microphone(true),
+                "Микрофон выключен",
+            ),
+            (
+                status.is_camera_on,
+                Control::Camera(false),
+                "Камера включена",
+            ),
+            (
+                status.is_screen_sharing,
+                Control::Screen,
+                "Демонстрация экрана",
+            ),
+        ];
+        content.spacing_mut().item_spacing.x = 2.0;
+        let status_width =
+            indicators.iter().filter(|(visible, _, _)| *visible).count() as f32 * 16.0;
+        let width = (content.available_width() - status_width).max(0.0);
+        content
+            .add_sized(
+                [width, 20.0],
+                egui::Label::new(RichText::new(name).color(SECONDARY).size(13.0)).truncate(),
+            )
+            .on_hover_text(name);
+        for (visible, icon, label) in indicators {
+            if visible {
+                let (rect, response) =
+                    content.allocate_exact_size(vec2(14.0, 16.0), Sense::hover());
+                paint_control(&content, rect.center(), icon, SECONDARY);
+                response.on_hover_text(label);
+            }
+        }
+    }
 }
 
 fn paint_speaker(ui: &Ui, center: egui::Pos2, color: Color32) {
@@ -711,7 +794,7 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         let name = format!("{} · @{}", display_name(user), user.username);
         let response = ui
             .push_id((&user.id, "direct-user"), |ui| {
-                nav_item(ui, &name, false, !app.direct.opening)
+                profile_row(ui, app, Some(user), &name, false, !app.direct.opening)
             })
             .inner;
         if response.clicked() {
@@ -749,10 +832,14 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
     let mut selected = None;
     for dialog in &app.direct.channels {
         let name = dialog.title(&session.user.id);
+        let partner = dialog
+            .members
+            .iter()
+            .find(|user| user.id != session.user.id);
         let active = app.selected_channel.as_deref() == Some(&dialog.id);
         let response = ui
             .push_id((&dialog.id, "direct-dialog"), |ui| {
-                nav_item(ui, &name, active, true)
+                profile_row(ui, app, partner, &name, active, true)
             })
             .inner;
         if response.clicked() && !active {
@@ -762,6 +849,42 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
     if let Some(dialog) = selected {
         app.select_direct(dialog);
     }
+}
+
+fn profile_row(
+    ui: &mut Ui,
+    app: &App,
+    profile: Option<&User>,
+    title: &str,
+    selected: bool,
+    enabled: bool,
+) -> egui::Response {
+    let Some(profile) = profile else {
+        return nav_item(ui, title, selected, enabled);
+    };
+    let (row, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), 36.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if selected || (enabled && response.hovered()) || response.has_focus() {
+        ui.painter().rect_filled(row, 6, ELEVATED);
+    }
+    let mut content = ui.new_child(
+        UiBuilder::new()
+            .max_rect(row.shrink2(vec2(8.0, 0.0)))
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    user_avatar(&mut content, app, profile, 28.0);
+    content.add(
+        egui::Label::new(RichText::new(title).color(if selected { TEXT } else { SECONDARY }))
+            .truncate(),
+    );
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, title));
+    response.on_hover_text(title)
 }
 
 fn voice_panel(ui: &mut Ui, app: &mut App) {
@@ -847,6 +970,12 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
             .or_else(|| app.voice_muted.then_some("Микрофон выключен."))
         {
             ui.label(RichText::new(hint).color(SECONDARY).size(12.0));
+        } else if app.microphone_starting() {
+            ui.label(
+                RichText::new("Микрофон запускается…")
+                    .color(SECONDARY)
+                    .size(12.0),
+            );
         } else if app.microphone_speaking() {
             ui.label(
                 RichText::new("Микрофон передаёт звук")

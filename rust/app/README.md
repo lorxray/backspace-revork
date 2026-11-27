@@ -24,7 +24,9 @@ typeface used by the Russian web UI.
 Voice channels and direct calls start muted. Enable the microphone or
 deactivate playback from the call panel. Open **Настройки → Настройки звука**
 to select a Windows input and output while the microphone is muted. The
-call panel shows microphone permission and device errors.
+call panel shows microphone permission and device errors. The channel sidebar
+shows participants and their uploaded avatars even before you join a voice
+channel.
 
 In a voice channel, select **Демонстрация экрана** to share a monitor or use
 the Windows picker to share a window. System audio is optional when choosing a

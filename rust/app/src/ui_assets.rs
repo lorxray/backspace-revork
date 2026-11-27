@@ -40,14 +40,7 @@ impl ProfileImages {
         origin: &Url,
         reference: &str,
     ) -> Option<TextureHandle> {
-        let url = origin.join(reference).ok()?;
-        if origin.origin() != url.origin()
-            || !url.path().starts_with("/api/uploads/")
-            || !url.username().is_empty()
-            || url.password().is_some()
-        {
-            return None;
-        }
+        let url = upload_url(origin, reference)?;
         {
             let mut entries = self.entries.lock().ok()?;
             if let Some(entry) = entries.get(&url) {
@@ -95,6 +88,29 @@ impl ProfileImages {
     }
 }
 
+fn upload_url(origin: &Url, reference: &str) -> Option<Url> {
+    const UPLOADS: &str = "/api/uploads/";
+    let reference = reference.trim();
+    let url = if !reference.is_empty()
+        && !matches!(reference, "." | "..")
+        && !reference.contains(['/', '\\', ':', '?', '#'])
+    {
+        let mut url = origin.join(UPLOADS).ok()?;
+        url.path_segments_mut().ok()?.pop_if_empty().push(reference);
+        url
+    } else {
+        origin.join(reference).ok()?
+    };
+    if origin.origin() != url.origin()
+        || url.path().strip_prefix(UPLOADS).is_none_or(str::is_empty)
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return None;
+    }
+    Some(url)
+}
+
 fn decode(bytes: &[u8]) -> Option<ColorImage> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
@@ -140,4 +156,35 @@ pub(crate) fn gradient(context: &egui::Context, colors: [Color32; 2]) -> Texture
     let texture = context.load_texture("avatar gradient", image, TextureOptions::LINEAR);
     context.data_mut(|data| data.insert_temp(id, texture.clone()));
     texture
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upload_url;
+    use url::Url;
+
+    #[test]
+    fn profile_uploads_resolve_bare_names_and_existing_urls() {
+        let origin = Url::parse("https://backspace.example").unwrap();
+        for reference in [
+            "avatar.webp",
+            "/api/uploads/avatar.webp",
+            "api/uploads/avatar.webp",
+            "https://backspace.example/api/uploads/avatar.webp",
+        ] {
+            assert_eq!(
+                upload_url(&origin, reference).unwrap().as_str(),
+                "https://backspace.example/api/uploads/avatar.webp"
+            );
+        }
+        for reference in [
+            "",
+            "..",
+            "/api/uploads/",
+            "/api/users/@me",
+            "//other.example/api/uploads/avatar.webp",
+        ] {
+            assert!(upload_url(&origin, reference).is_none(), "{reference}");
+        }
+    }
 }

@@ -159,13 +159,29 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
 }
 
 fn incoming_call(ctx: &Context, app: &mut App) {
-    let dm_call::State::Incoming { caller_name, .. } = &app.dm_call else {
+    let dm_call::State::Incoming {
+        caller_id,
+        caller_name,
+        dm_channel_id,
+    } = &app.dm_call
+    else {
         return;
     };
+    let caller = app
+        .direct
+        .channels
+        .iter()
+        .find(|channel| &channel.id == dm_channel_id)
+        .and_then(|channel| channel.members.iter().find(|user| &user.id == caller_id));
     let dialog = egui::Modal::new(egui::Id::new("incoming-direct-call")).show(ctx, |ui| {
         ui.set_max_width(360.0);
         ui.heading("Входящий звонок");
-        ui.label(RichText::new(caller_name).font(semibold(17.0)));
+        ui.horizontal(|ui| {
+            if let Some(caller) = caller {
+                user_avatar(ui, app, caller, 40.0);
+            }
+            ui.label(RichText::new(caller_name).font(semibold(17.0)));
+        });
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let decline = ui
@@ -214,6 +230,7 @@ pub(crate) fn initials(name: &str) -> String {
 }
 
 pub(crate) fn user_avatar(ui: &mut Ui, app: &App, user: &User, size: f32) -> egui::Response {
+    let user = app.current_profile(user);
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
         let corner = (size / 2.0) as u8;

@@ -14,13 +14,18 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-use crate::api::{ChatMessage, Session};
+use crate::api::{ChatMessage, Session, User};
 use crate::direct::DirectEvent;
 use crate::dm_call;
-use crate::ui_roster::Presence;
+use crate::ui_roster::{Member, Presence};
+use crate::voice_roster::{self, Snapshot};
 
 pub(crate) enum Event {
-    Ready(mpsc::Sender<dm_call::Command>),
+    Ready {
+        commands: mpsc::Sender<dm_call::Command>,
+        voice: Snapshot,
+        spaces: Vec<voice_roster::SpaceChannels>,
+    },
     Reconnecting,
     AuthenticationFailed,
     Changed(ChatMessage),
@@ -33,6 +38,28 @@ pub(crate) enum Event {
     Presence {
         user_id: String,
         status: Presence,
+    },
+    UserUpdated(User),
+    MemberChanged {
+        space: String,
+        member: Member,
+    },
+    MemberLeft {
+        space: String,
+        user: String,
+    },
+    VoiceOccupant {
+        channel: String,
+        user: String,
+        action: voice_roster::Action,
+    },
+    VoiceStatus {
+        user: String,
+        status: voice_roster::Status,
+    },
+    SpaceVoice {
+        space: String,
+        voice: Snapshot,
     },
     VoiceDisconnected {
         channel: String,
@@ -71,7 +98,12 @@ pub(crate) struct Control {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
-    Ready,
+    Ready {
+        #[serde(flatten)]
+        voice: Snapshot,
+        #[serde(default)]
+        spaces: Vec<voice_roster::SpaceChannels>,
+    },
     Error,
     MessageCreated {
         message: ChatMessage,
@@ -89,6 +121,41 @@ enum Frame {
     PresenceUpdate {
         user_id: String,
         status: Presence,
+    },
+    UserUpdated {
+        user: User,
+    },
+    #[serde(
+        rename = "member_joined",
+        alias = "member_updated",
+        rename_all = "camelCase"
+    )]
+    MemberChanged {
+        space_id: String,
+        member: Member,
+    },
+    #[serde(rename_all = "camelCase")]
+    MemberLeft {
+        space_id: String,
+        user_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoiceStateUpdate {
+        channel_id: String,
+        user_id: String,
+        action: voice_roster::Action,
+    },
+    #[serde(rename_all = "camelCase")]
+    VoiceStatusUpdate {
+        user_id: String,
+        #[serde(flatten)]
+        status: voice_roster::Status,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpaceVoiceState {
+        space_id: String,
+        #[serde(flatten)]
+        voice: Snapshot,
     },
     #[serde(rename_all = "camelCase")]
     VoiceDisconnected {
@@ -265,7 +332,7 @@ where
         };
         let event = match item {
             Message::Text(text) => match serde_json::from_str::<Frame>(&text) {
-                Ok(Frame::Ready) if !ready => {
+                Ok(Frame::Ready { voice, spaces }) if !ready => {
                     ready = true;
                     let state = control.borrow_and_update().clone();
                     if state.close {
@@ -278,7 +345,11 @@ where
                     {
                         return retry(true);
                     }
-                    Event::Ready(commands.clone())
+                    Event::Ready {
+                        commands: commands.clone(),
+                        voice,
+                        spaces,
+                    }
                 }
                 Ok(Frame::Error) if !ready => {
                     notify(Event::AuthenticationFailed).await;
@@ -299,6 +370,32 @@ where
                 Ok(Frame::PresenceUpdate { user_id, status }) if ready => {
                     Event::Presence { user_id, status }
                 }
+                Ok(Frame::UserUpdated { user }) if ready => Event::UserUpdated(user),
+                Ok(Frame::MemberChanged { space_id, member }) if ready => Event::MemberChanged {
+                    space: space_id,
+                    member,
+                },
+                Ok(Frame::MemberLeft { space_id, user_id }) if ready => Event::MemberLeft {
+                    space: space_id,
+                    user: user_id,
+                },
+                Ok(Frame::VoiceStateUpdate {
+                    channel_id,
+                    user_id,
+                    action,
+                }) if ready => Event::VoiceOccupant {
+                    channel: channel_id,
+                    user: user_id,
+                    action,
+                },
+                Ok(Frame::VoiceStatusUpdate { user_id, status }) if ready => Event::VoiceStatus {
+                    user: user_id,
+                    status,
+                },
+                Ok(Frame::SpaceVoiceState { space_id, voice }) if ready => Event::SpaceVoice {
+                    space: space_id,
+                    voice,
+                },
                 Ok(Frame::VoiceDisconnected {
                     channel_id,
                     user_id,

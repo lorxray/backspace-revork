@@ -6,15 +6,17 @@ use livekit::{
         LocalAudioTrack, LocalTrack, RemoteTrack, Room, RoomEvent, RoomOptions,
         TrackPublishOptions, TrackSource,
     },
+    rtc_engine::lk_runtime::LkRuntime,
     webrtc::{
         audio_source::native::NativeAudioSource,
         audio_stream::native::NativeAudioStream,
+        peer_connection_factory::native::PeerConnectionFactoryExt,
         prelude::{AudioFrame, AudioSourceOptions, RtcAudioSource},
     },
 };
 use tokio::{sync::mpsc::UnboundedReceiver, time};
 
-use crate::api::Api;
+use crate::{api::Api, audio_capture::AudioCapture, voice};
 
 const RATE: u32 = 48_000;
 const FRAMESIZE: usize = 480;
@@ -44,17 +46,11 @@ async fn publish_tone(room: &Room) -> NativeAudioSource {
 
 async fn feed_tone(source: NativeAudioSource, frequency: f64) {
     let mut tick = time::interval(Duration::from_millis(10));
-    let phase_delta = TAU * frequency / f64::from(RATE);
     for frame in 0..180 {
         tick.tick().await;
-        let data = (0..FRAMESIZE)
-            .map(|sample| {
-                ((phase_delta * ((frame * FRAMESIZE + sample) as f64)).sin() * 6_000.0) as i16
-            })
-            .collect();
         source
             .capture_frame(&AudioFrame {
-                data: Cow::Owned(data),
+                data: Cow::Owned(tone_samples(frequency, frame)),
                 sample_rate: RATE,
                 num_channels: 1,
                 samples_per_channel: 480,
@@ -62,6 +58,15 @@ async fn feed_tone(source: NativeAudioSource, frequency: f64) {
             .await
             .expect("feed PCM to the synthetic voice track");
     }
+}
+
+fn tone_samples(frequency: f64, frame: usize) -> Vec<i16> {
+    let phase_delta = TAU * frequency / f64::from(RATE);
+    (0..FRAMESIZE)
+        .map(|sample| {
+            ((phase_delta * ((frame * FRAMESIZE + sample) as f64)).sin() * 6_000.0) as i16
+        })
+        .collect()
 }
 
 fn tone_level(data: &[i16], frequency: f64) -> f64 {
@@ -146,4 +151,74 @@ async fn isolated_server_native_media_transmits_both_ways() {
     let (a, b) = tokio::join!(a.close(), b.close());
     a.expect("close the first room connection");
     b.expect("close the second room connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the isolated Backspace and LiveKit fixtures"]
+async fn isolated_server_native_microphone_pipeline_transmits_pcm() {
+    let url = fixture("BACKSPACE_NATIVE_TEST_MICROPHONE_URL");
+    let endpoint = url::Url::parse(&url).expect("valid LiveKit fixture URL");
+    assert_eq!(endpoint.scheme(), "ws");
+    assert_eq!(endpoint.host_str(), Some("127.0.0.1"));
+    assert!(endpoint.port().is_some());
+    let publisher_token = fixture("BACKSPACE_NATIVE_TEST_MICROPHONE_PUBLISHER_TOKEN");
+    let listener_token = fixture("BACKSPACE_NATIVE_TEST_MICROPHONE_LISTENER_TOKEN");
+    let mut publisher = time::timeout(
+        Duration::from_secs(20),
+        voice::connect(&url, &publisher_token, Default::default()),
+    )
+    .await
+    .expect("the publisher handshake has a deadline")
+    .expect("connect the native call");
+    let rtc = LkRuntime::instance();
+    assert!(!rtc.pc_factory().adm_recording_enabled());
+    rtc.pc_factory().set_adm_playout_enabled(false);
+    let (listener, mut events) = time::timeout(
+        Duration::from_secs(20),
+        Room::connect(&url, &listener_token, RoomOptions::default()),
+    )
+    .await
+    .expect("the listener handshake has a deadline")
+    .expect("connect the listener");
+    let (capture, frames, input) = AudioCapture::fixture_channel();
+    publisher
+        .publish_microphone(capture, frames, || true)
+        .await
+        .expect("publish the microphone track");
+
+    let feed = async {
+        let mut tick = time::interval(Duration::from_millis(10));
+        for frame in 0..80 {
+            tick.tick().await;
+            input
+                .send(Ok(tone_samples(700.0, frame)))
+                .await
+                .expect("send generated PCM to the microphone input");
+        }
+    };
+    tokio::select! {
+        _ = async { tokio::join!(feed, hear_tone(&mut events, 700.0, 1100.0)); } => {},
+        event = async {
+            loop {
+                match publisher.next_event().await {
+                    Some(voice::CallEvent::MicrophoneFailed(error)) => break error,
+                    Some(voice::CallEvent::Disconnected) | None => break "Call disconnected".to_owned(),
+                    _ => {}
+                }
+            }
+        } => panic!("microphone pipeline ended early: {event}"),
+    }
+    publisher
+        .set_muted(true, || false)
+        .await
+        .expect("mute microphone");
+    assert!(
+        publisher
+            .room()
+            .local_participant()
+            .track_publications()
+            .is_empty()
+    );
+    publisher.close().await.expect("close the native call");
+    listener.close().await.expect("close the receiving peer");
 }

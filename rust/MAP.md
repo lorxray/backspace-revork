@@ -9,13 +9,15 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 1 | Sign in to a configured server, browse spaces and text channels, read history, send and receive messages | Implemented |
 | 1 | Parse and identify sticker tokens | Ported. 488 recorded cases match |
 | 2 | Join and leave voice rooms, mute, deafen and signaling reconnection | Implemented. Loopback media and voice state tested |
-| 2 | Windows audio device selection and microphone diagnostics | Implemented. Device enumeration and unavailable input tested. Physical capture and playback need a manual run |
+| 2 | Windows audio device selection and microphone diagnostics | Implemented. Read PCM frames from the default Windows microphone locally. LiveKit transport verified with generated PCM |
+| 2 | Voice channel occupants and status indicators | Implemented. Snapshot and live status and leave tested from outside the channel |
 | 3 | Screen sharing, watching a share and optional system audio | Implemented on Windows. Video and audio transport, capture of a synthetic window, and process-scoped WASAPI tested |
 | 3 | Camera selection and viewing | Implemented. Synthetic camera track tested through the native receiver. Physical camera needs a manual run |
 | 4 | Local direct messages with user lookup, history and real-time updates | Implemented |
 | 4 | Direct calls between accounts on the same server | Implemented. Ringing, cancellation, decline, answer and hangup tested with two clients |
 | 4 | Federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
 | 5 | WebView desktop layout, typography, login, channel chat and call dock | Implemented in egui. Compared with WebView reference screens |
+| 5 | Uploaded user avatars in chat, profiles, direct messages and voice | Implemented. Server filename resolution and image retrieval tested |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 
 `rust-anything` classified 249 web UI files as UI. Desktop behavior needs native

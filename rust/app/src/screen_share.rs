@@ -16,8 +16,8 @@ use livekit::{
 use tokio::{sync::oneshot, time::timeout};
 
 use crate::{
+    audio_capture::{self, AudioCapture, CaptureMode},
     screen_capture::ScreenSelection,
-    system_audio::{self, LoopbackMode, SystemAudioCapture},
 };
 
 const SHARE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -210,7 +210,7 @@ async fn share(
         let input = tokio::select! {
             biased;
             _ = &mut *stop => return Ok(()),
-            result = timeout(SHARE_TIMEOUT, SystemAudioCapture::start(LoopbackMode::ExcludeBackspace)) => {
+            result = timeout(SHARE_TIMEOUT, AudioCapture::start(CaptureMode::ExcludeBackspace)) => {
                 result.map_err(|_| "Windows не запустила захват системного звука вовремя.")?
                     .map_err(|error| error.to_string())?
             }
@@ -246,8 +246,8 @@ async fn share(
     let (audio_source, _audio_guard, mut samples) = if let Some((guard, samples)) = loopback {
         let source = NativeAudioSource::new(
             AudioSourceOptions::default(),
-            system_audio::SAMPLE_RATE,
-            system_audio::CHANNELS,
+            audio_capture::SAMPLE_RATE,
+            audio_capture::SYSTEM_CHANNELS,
             40,
         );
         let track = LocalAudioTrack::create_audio_track(
@@ -318,10 +318,10 @@ async fn share(
                     .ok_or("Windows остановила захват системного звука.")?
                     .map_err(|error| error.to_string())?;
                 let frame = AudioFrame {
-                    samples_per_channel: system_audio::SAMPLES_PER_CHANNEL,
+                    samples_per_channel: audio_capture::SAMPLES_PER_CHANNEL,
                     data: Cow::Owned(data),
-                    sample_rate: system_audio::SAMPLE_RATE,
-                    num_channels: system_audio::CHANNELS,
+                    sample_rate: audio_capture::SAMPLE_RATE,
+                    num_channels: audio_capture::SYSTEM_CHANNELS,
                 };
                 let source = audio_source.as_ref().expect("the sample receiver has a LiveKit source");
                 tokio::select! {

@@ -1,4 +1,4 @@
-use livekit::prelude::{PlatformAudio, PlayoutDeviceId, RecordingDeviceId};
+use livekit::prelude::{PlatformAudio, PlayoutDeviceId};
 use wasapi::{DeviceEnumerator, Direction};
 use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 
@@ -23,67 +23,46 @@ pub(crate) struct Selection {
 }
 
 pub(crate) fn enumerate() -> Result<AudioDevices, String> {
-    let audio = PlatformAudio::new()
-        .map_err(|error| format!("Не удалось открыть звуковую подсистему Windows. {error}"))?;
-    Ok(AudioDevices::read(&audio))
+    let _apartment = AudioComApartment::enter()
+        .ok_or("Не удалось открыть список звуковых устройств Windows.")?;
+    let enumerator = DeviceEnumerator::new().map_err(|error| error.to_string())?;
+    let list = |direction| {
+        let devices = enumerator
+            .get_device_collection(direction)
+            .map_err(|error| error.to_string())?;
+        Ok::<Vec<AudioDevice>, String>(
+            (&devices)
+                .into_iter()
+                .filter_map(|device| {
+                    let device = device.ok()?;
+                    Some(AudioDevice {
+                        id: device.get_id().ok()?,
+                        name: device.get_friendlyname().ok()?,
+                    })
+                })
+                .collect(),
+        )
+    };
+    let inputs = list(Direction::Capture)?;
+    let outputs = list(Direction::Render)?;
+    let default_input = default_id(&enumerator, Direction::Capture);
+    let default_output = default_id(&enumerator, Direction::Render);
+    Ok(AudioDevices {
+        default_input: matching_default(default_input.as_deref(), &inputs),
+        default_output: matching_default(default_output.as_deref(), &outputs),
+        inputs,
+        outputs,
+    })
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AudioDeviceError {
-    #[error("Устройство {0} Windows по умолчанию не найдено.")]
-    DefaultUnavailable(&'static str),
-    #[error("Выбранное устройство {0} Windows недоступно.")]
-    Unavailable(&'static str),
-    #[error("Не удалось выбрать устройство {0} Windows. {1}")]
-    Selection(&'static str, #[source] livekit::AudioError),
-}
-
-impl AudioDevices {
-    pub(crate) fn read(audio: &PlatformAudio) -> Self {
-        let inputs = audio
-            .recording_devices()
-            .map(|device| AudioDevice {
-                id: device.id.as_str().to_owned(),
-                name: device.name,
-            })
-            .collect::<Vec<_>>();
-        let outputs = audio
-            .playout_devices()
-            .map(|device| AudioDevice {
-                id: device.id.as_str().to_owned(),
-                name: device.name,
-            })
-            .collect::<Vec<_>>();
-        let defaults = WindowsDefaults::read();
-        let default_input = matching_default(defaults.input.as_deref(), &inputs);
-        let default_output = matching_default(defaults.output.as_deref(), &outputs);
-        Self {
-            inputs,
-            outputs,
-            default_input,
-            default_output,
-        }
-    }
-}
-
-pub(crate) fn set_input(
-    audio: &PlatformAudio,
-    choice: Option<&str>,
-) -> Result<(), AudioDeviceError> {
-    let id = resolve_input(audio, choice)?;
-    audio
-        .set_recording_device(&id)
-        .map_err(|error| AudioDeviceError::Selection("ввода", error))
-}
-
-pub(crate) fn switch_input(
-    audio: &PlatformAudio,
-    choice: Option<&str>,
-) -> Result<(), AudioDeviceError> {
-    let id = resolve_input(audio, choice)?;
-    audio
-        .switch_recording_device(&id)
-        .map_err(|error| AudioDeviceError::Selection("ввода", error))
+    #[error("Устройство вывода Windows по умолчанию не найдено.")]
+    DefaultUnavailable,
+    #[error("Выбранное устройство вывода Windows недоступно.")]
+    Unavailable,
+    #[error("Не удалось выбрать устройство вывода Windows. {0}")]
+    Selection(#[source] livekit::AudioError),
 }
 
 pub(crate) fn set_output(
@@ -93,7 +72,7 @@ pub(crate) fn set_output(
     let id = resolve_output(audio, choice)?;
     audio
         .set_playout_device(&id)
-        .map_err(|error| AudioDeviceError::Selection("вывода", error))
+        .map_err(AudioDeviceError::Selection)
 }
 
 pub(crate) fn switch_output(
@@ -103,53 +82,26 @@ pub(crate) fn switch_output(
     let id = resolve_output(audio, choice)?;
     audio
         .switch_playout_device(&id)
-        .map_err(|error| AudioDeviceError::Selection("вывода", error))
-}
-
-fn resolve_input(
-    audio: &PlatformAudio,
-    choice: Option<&str>,
-) -> Result<RecordingDeviceId, AudioDeviceError> {
-    let defaults = choice.is_none().then(WindowsDefaults::read);
-    let id = choice
-        .or_else(|| {
-            defaults
-                .as_ref()
-                .and_then(|defaults| defaults.input.as_deref())
-        })
-        .ok_or(AudioDeviceError::DefaultUnavailable("ввода"))?;
-    audio
-        .recording_devices()
-        .find(|device| device.id.as_str().eq_ignore_ascii_case(id))
-        .map(|device| device.id)
-        .ok_or_else(|| missing(choice, "ввода"))
+        .map_err(AudioDeviceError::Selection)
 }
 
 fn resolve_output(
     audio: &PlatformAudio,
     choice: Option<&str>,
 ) -> Result<PlayoutDeviceId, AudioDeviceError> {
-    let defaults = choice.is_none().then(WindowsDefaults::read);
+    let default = choice.is_none().then(windows_default_output).flatten();
     let id = choice
-        .or_else(|| {
-            defaults
-                .as_ref()
-                .and_then(|defaults| defaults.output.as_deref())
-        })
-        .ok_or(AudioDeviceError::DefaultUnavailable("вывода"))?;
+        .or(default.as_deref())
+        .ok_or(AudioDeviceError::DefaultUnavailable)?;
     audio
         .playout_devices()
         .find(|device| device.id.as_str().eq_ignore_ascii_case(id))
         .map(|device| device.id)
-        .ok_or_else(|| missing(choice, "вывода"))
-}
-
-fn missing(choice: Option<&str>, direction: &'static str) -> AudioDeviceError {
-    if choice.is_some() {
-        AudioDeviceError::Unavailable(direction)
-    } else {
-        AudioDeviceError::DefaultUnavailable(direction)
-    }
+        .ok_or(if choice.is_some() {
+            AudioDeviceError::Unavailable
+        } else {
+            AudioDeviceError::DefaultUnavailable
+        })
 }
 
 fn matching_default(id: Option<&str>, devices: &[AudioDevice]) -> Option<String> {
@@ -160,26 +112,13 @@ fn matching_default(id: Option<&str>, devices: &[AudioDevice]) -> Option<String>
         .map(|device| device.id.clone())
 }
 
-#[derive(Default)]
-struct WindowsDefaults {
-    input: Option<String>,
-    output: Option<String>,
+fn default_id(enumerator: &DeviceEnumerator, direction: Direction) -> Option<String> {
+    enumerator.get_default_device(direction).ok()?.get_id().ok()
 }
 
-impl WindowsDefaults {
-    fn read() -> Self {
-        let Some(_apartment) = AudioComApartment::enter() else {
-            return Self::default();
-        };
-        let Ok(enumerator) = DeviceEnumerator::new() else {
-            return Self::default();
-        };
-        let device_id = |direction| enumerator.get_default_device(direction).ok()?.get_id().ok();
-        Self {
-            input: device_id(Direction::Capture),
-            output: device_id(Direction::Render),
-        }
-    }
+fn windows_default_output() -> Option<String> {
+    let _apartment = AudioComApartment::enter()?;
+    default_id(&DeviceEnumerator::new().ok()?, Direction::Render)
 }
 
 struct AudioComApartment(bool);

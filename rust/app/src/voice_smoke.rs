@@ -107,13 +107,16 @@ fn isolated_server_native_voice_round_trip() {
     let space = required_env("BACKSPACE_NATIVE_TEST_SPACE");
     let channel = required_env("BACKSPACE_NATIVE_TEST_VOICE_CHANNEL");
     let mut app = App::new(&egui::Context::default()).expect("native app starts");
-    app.server = server;
+    app.server = server.clone();
     app.username = required_env("BACKSPACE_NATIVE_TEST_USERNAME");
     app.password = required_env("BACKSPACE_NATIVE_TEST_PASSWORD");
 
     app.login();
     wait_for_app(&mut app, "REST login", |app| !app.logging_in);
-    let session = app.session.clone().expect("REST fixture login succeeds");
+    let session = app
+        .session
+        .clone()
+        .unwrap_or_else(|| panic!("REST fixture login failed: {:?}", app.status));
     wait_for_app(
         &mut app,
         "authenticated Backspace WebSocket and fixture space",
@@ -175,6 +178,33 @@ fn isolated_server_native_voice_round_trip() {
         },
     ));
 
+    let mut viewer = App::new(&egui::Context::default()).expect("voice roster viewer starts");
+    viewer.server = server;
+    viewer.username = required_env("BACKSPACE_NATIVE_TEST_PEER_USERNAME");
+    viewer.password = required_env("BACKSPACE_NATIVE_TEST_PEER_PASSWORD");
+    viewer.login();
+    wait_for_app(
+        &mut viewer,
+        "voice roster snapshot and space profiles",
+        |viewer| {
+            viewer.socket_ready
+                && viewer.voice_roster.occupants(channel_id) == [user]
+                && viewer.voice_roster.status(user).is_muted
+                && viewer.space_details.as_ref().is_some_and(|details| {
+                    details.members.iter().any(|member| {
+                        member.user_id == user
+                            && member.user.account.avatar.as_deref() == Some("fixture-avatar.png")
+                    })
+                })
+        },
+    );
+    wait_for_app(
+        &mut viewer,
+        "avatar texture from the server upload",
+        |viewer| viewer.profile_image("fixture-avatar.png").is_some(),
+    );
+    assert!(viewer.voice_channel.is_none());
+
     for deafened in [true, false] {
         app.toggle_voice_deafen();
         wait_for_app(&mut app, "self deafen applied", |app| {
@@ -192,6 +222,11 @@ fn isolated_server_native_voice_round_trip() {
                     && frame["isDeafened"].as_bool() == Some(deafened)
             },
         ));
+        wait_for_app(
+            &mut viewer,
+            "live voice status outside the channel",
+            |viewer| viewer.voice_roster.status(user).is_deafened == deafened,
+        );
     }
 
     app.leave_voice();
@@ -207,7 +242,13 @@ fn isolated_server_native_voice_round_trip() {
             voice_frame(frame, "voice_state_update", user, channel_id) && frame["action"] == "leave"
         },
     ));
+    wait_for_app(
+        &mut viewer,
+        "live voice leave outside the channel",
+        |viewer| viewer.voice_roster.occupants(channel_id).is_empty(),
+    );
     drain(&mut app);
     assert!(app.socket_ready);
+    viewer.logout();
     app.logout();
 }
