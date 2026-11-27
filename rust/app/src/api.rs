@@ -53,20 +53,27 @@ pub struct User {
     pub id: String,
     pub username: String,
     pub display_name: Option<String>,
+    pub avatar: Option<String>,
+    pub avatar_color: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Space {
     pub id: String,
     pub name: String,
+    pub icon: Option<String>,
+    pub avatar_color: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Channel {
     pub id: String,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
+    pub category_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -109,6 +116,11 @@ struct ErrorResponse {
 }
 
 impl Api {
+    pub(crate) async fn profile_image(&self, url: Url) -> Result<Vec<u8>, ApiError> {
+        let response = checked_response(self.requests.get(url)).await?;
+        limited_body(response, 4 * 1024 * 1024).await
+    }
+
     pub fn new() -> Result<Self, ApiError> {
         let client = || {
             Client::builder()

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use eframe::egui::{self, Button, Context, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Context, RichText, ScrollArea, Ui};
 use livekit::prelude::{ConnectionState, Room};
 use tokio::{
     runtime::Handle,
@@ -10,6 +10,7 @@ use tokio::{
 use crate::{
     camera_capture::{self, CameraDevice, CameraError},
     camera_share,
+    ui_navigation::camera_control,
 };
 
 enum DeviceMenu {
@@ -94,18 +95,16 @@ impl CameraUi {
                 (CaptureState::Starting, true) => "Отменить включение камеры",
                 _ => "Выключить камеру",
             };
-            if ui
-                .add_enabled(capture.stop.is_some(), Button::new(label))
-                .clicked()
-            {
+            if camera_control(ui, label, capture.stop.is_some(), self.is_broadcasting()).clicked() {
                 self.stop();
             }
-        } else if ui
-            .add_enabled(
-                room.is_some_and(camera_available),
-                Button::new("Включить камеру"),
-            )
-            .clicked()
+        } else if camera_control(
+            ui,
+            "Включить камеру",
+            room.is_some_and(camera_available),
+            false,
+        )
+        .clicked()
         {
             self.status = None;
             let (send, receive) = oneshot::channel();

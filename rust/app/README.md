@@ -15,6 +15,12 @@ message history and live messages. Enter sends and Shift+Enter inserts a line
 break. The application remembers the last server address under
 `%LOCALAPPDATA%\BackspaceNative`.
 
+The desktop layout follows Backspace's WebView client. Use the left rail to
+switch spaces or open direct messages. The channel sidebar shows categories
+and the header button toggles the member roster. Click a member for their
+profile or to start a direct chat. The native app bundles the same Inter
+typeface used by the Russian web UI.
+
 For voice channels, the client uses the system audio defaults and starts muted.
 Enable the microphone or deactivate playback from the call panel.
 

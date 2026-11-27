@@ -283,6 +283,7 @@ async fn isolated_server_native_camera_offer_and_video_round_trip() {
             loop {
                 if let Some((selected, track)) = viewer.current_video() {
                     assert!(selected == target);
+                    eprintln!("camera fixture: viewer attached track");
                     see_pattern(remote_video::spawn(track, || {})).await;
                     return;
                 }

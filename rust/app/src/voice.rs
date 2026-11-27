@@ -279,8 +279,11 @@ impl Call {
         if !subscribed && let Some(RemoteTrack::Audio(track)) = publication.track() {
             track.disable()
         }
-        // Request the desired subscription even if WebRTC has not attached a track yet.
-        publication.set_subscribed(subscribed);
+        // LiveKit queues each request on a separate task. With auto-subscribe
+        // off, an unnecessary unsubscribe can overtake the first subscribe.
+        if publication.is_desired() != subscribed {
+            publication.set_subscribed(subscribed);
+        }
     }
 
     fn silence_microphone(&self) {

@@ -14,6 +14,7 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 3 | Camera selection and viewing | Implemented. Synthetic camera track tested through the native receiver. Physical camera needs a manual run |
 | 4 | Local direct messages with user lookup, history and real-time updates | Implemented |
 | 4 | Federation, direct calls, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
+| 5 | WebView desktop layout, typography, login, channel chat and call dock | Implemented in egui. Compared with WebView reference screens |
 | 5 | Settings, global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 
 `rust-anything` classified 249 web UI files as UI. Desktop behavior needs native

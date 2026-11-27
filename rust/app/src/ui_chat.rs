@@ -1,0 +1,661 @@
+use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
+use eframe::egui::{
+    Align, Align2, Button, Color32, Event, FontId, Frame, Key, KeyboardShortcut, Label, Layout,
+    Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextEdit,
+    TextStyle, Ui, WidgetInfo, WidgetType,
+    epaint::{CubicBezierShape, Shape},
+    vec2,
+};
+
+use crate::{
+    App, ChatKind,
+    api::{ChatMessage, User},
+    direct::DirectChannel,
+    ui::{can_show_members, semibold, user_avatar},
+};
+
+const TITLE: Color32 = Color32::from_rgb(239, 239, 239);
+const MESSAGE: Color32 = Color32::from_rgb(216, 216, 222);
+const SECONDARY: Color32 = Color32::from_rgb(160, 160, 170);
+const TERTIARY: Color32 = Color32::from_rgb(92, 92, 104);
+const BORDER: Color32 = Color32::from_rgb(34, 34, 44);
+const ELEVATED: Color32 = Color32::from_rgb(37, 37, 48);
+const PRIMARY: Color32 = Color32::from_rgb(124, 108, 246);
+const PRIMARY_HOVER: Color32 = Color32::from_rgb(107, 92, 224);
+const ONLINE: Color32 = Color32::from_rgb(134, 239, 172);
+const DANGER: Color32 = Color32::from_rgb(252, 165, 165);
+const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
+const ROW_INSET: i8 = 20;
+
+fn current_direct(app: &App) -> Option<(&DirectChannel, &User)> {
+    let viewer = &app.session.as_ref()?.user;
+    let id = app.selected_channel.as_deref()?;
+    app.direct
+        .channels
+        .iter()
+        .find(|dialog| dialog.id == id)
+        .map(|dialog| (dialog, viewer))
+}
+
+fn current_title(app: &App) -> Option<String> {
+    match app.chat_kind {
+        ChatKind::Channel => {
+            let id = app.selected_channel.as_deref()?;
+            app.channels
+                .iter()
+                .find(|channel| channel.id == id)
+                .map(|channel| channel.name.clone())
+        }
+        ChatKind::Direct => current_direct(app).map(|(dialog, viewer)| dialog.title(&viewer.id)),
+    }
+}
+
+pub(crate) fn header(ui: &mut Ui, app: &mut App) {
+    let title = current_title(app).unwrap_or_else(|| match app.chat_kind {
+        ChatKind::Channel => "Сообщения".into(),
+        ChatKind::Direct => "Личные сообщения".into(),
+    });
+    let width = ui.available_width();
+    let show_members = app.chat_kind == ChatKind::Channel
+        && app.selected_space.is_some()
+        && can_show_members(ui.ctx());
+    let member_space = if show_members { 43.0 } else { 0.0 };
+    let connection_space = if app.socket_ready {
+        20.0
+    } else if width < 385.0 {
+        149.0
+    } else {
+        260.0
+    };
+    ui.allocate_ui_with_layout(
+        vec2(width, 48.0),
+        Layout::left_to_right(Align::Center),
+        |ui| {
+            ui.allocate_ui_with_layout(
+                vec2((width - member_space - connection_space).max(0.0), 48.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    if app.selected_channel.is_some() {
+                        match app.chat_kind {
+                            ChatKind::Channel => {
+                                ui.label(RichText::new("#").size(20.0).color(TERTIARY));
+                            }
+                            ChatKind::Direct => {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
+                                person_icon(ui, rect, TERTIARY);
+                            }
+                        }
+                    }
+                    ui.add(
+                        Label::new(RichText::new(&title).font(semibold(15.0)).color(TITLE))
+                            .truncate(),
+                    )
+                    .on_hover_text(&title);
+                },
+            );
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if show_members {
+                    if members_button(ui, app.members_open) {
+                        app.members_open = !app.members_open;
+                    }
+                    let (divider, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+                    ui.painter().rect_filled(divider, 0, BORDER);
+                }
+                if app.socket_ready {
+                    let (rect, response) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 3.0, ONLINE);
+                    response.on_hover_text("На связи");
+                    return;
+                }
+                if ui
+                    .small_button("Переподключить")
+                    .on_hover_text("Нет соединения")
+                    .clicked()
+                {
+                    app.reconnect();
+                }
+                if width >= 385.0 {
+                    ui.label(RichText::new("Нет соединения").size(12.0).color(SECONDARY));
+                }
+            });
+        },
+    );
+    if let Some(status) = &app.status {
+        ui.add(Label::new(RichText::new(status).size(13.0).color(DANGER)).wrap());
+        ui.add_space(8.0);
+    }
+}
+
+fn members_button(ui: &mut Ui, open: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    response.widget_info(|| {
+        WidgetInfo::selected(WidgetType::Checkbox, true, open, "Список участников")
+    });
+    let hovered = response.hovered() || response.has_focus();
+    let painter = ui.painter();
+    if hovered {
+        painter.rect_filled(rect, 4, Color32::from_white_alpha(15));
+    }
+    let color = if open {
+        TITLE
+    } else if hovered {
+        SECONDARY
+    } else {
+        TERTIARY
+    };
+    let center = rect.center();
+    for (x, y, radius, body_width, body_height) in [
+        (-8.0, -1.0, 2.0, 4.5, 4.0),
+        (8.0, -1.0, 2.0, 4.5, 4.0),
+        (0.0, -3.0, 3.0, 12.0, 5.25),
+    ] {
+        painter.circle_filled(center + vec2(x, y), radius, color);
+        let body = Rect::from_min_size(
+            center + vec2(x - body_width * 0.5, 6.0 - body_height),
+            vec2(body_width, body_height),
+        );
+        painter.rect_filled(
+            body,
+            eframe::egui::CornerRadius {
+                nw: 4,
+                ne: 4,
+                sw: 0,
+                se: 0,
+            },
+            color,
+        );
+    }
+    response
+        .on_hover_text(if open {
+            "Скрыть список участников"
+        } else {
+            "Показать список участников"
+        })
+        .clicked()
+}
+
+pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
+    let Some(channel) = app.selected_channel.as_deref() else {
+        return;
+    };
+    let edit_id = ui.make_persistent_id(("backspace-composer-edit", app.chat_kind, channel));
+    let hint = match (app.chat_kind, current_title(app)) {
+        (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
+        (ChatKind::Direct, Some(name)) => format!("Написать @{name}"),
+        _ => "Сообщение".into(),
+    };
+    let show_send = app.sending || !app.draft.trim().is_empty();
+    let submit_by_key = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
+    let mut submit_by_click = false;
+    Frame::NONE
+        .outer_margin(Margin {
+            left: 12,
+            right: 12,
+            top: 4,
+            bottom: 12,
+        })
+        .inner_margin(Margin {
+            left: 10,
+            right: 4,
+            top: 4,
+            bottom: 4,
+        })
+        .fill(Color32::from_rgb(20, 20, 26))
+        .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 36, 42)))
+        .corner_radius(14)
+        .shadow(Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(51),
+        })
+        .show(ui, |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let send_width = if show_send { 38.0 } else { 0.0 };
+                let input_width = (ui.available_width() - send_width).max(24.0);
+                let input_limit = (ui.ctx().content_rect().height() * 0.5).max(34.0);
+                ui.scope(|ui| {
+                    ui.set_width(input_width);
+                    ui.visuals_mut().weak_text_color = Some(TERTIARY);
+                    ScrollArea::vertical()
+                        .id_salt(("composer-scroll", edit_id))
+                        .auto_shrink([false, true])
+                        .max_height(input_limit)
+                        .show(ui, |ui| {
+                            ui.add(
+                                TextEdit::multiline(&mut app.draft)
+                                    .id(edit_id)
+                                    .font(TextStyle::Body)
+                                    .text_color(MESSAGE)
+                                    .hint_text(hint)
+                                    .desired_rows(1)
+                                    .desired_width(input_width)
+                                    .frame(false)
+                                    .margin(Margin::symmetric(4, 8))
+                                    .return_key(KeyboardShortcut::new(
+                                        Modifiers::SHIFT,
+                                        Key::Enter,
+                                    )),
+                            )
+                            .on_hover_text("Enter — отправить, Shift+Enter — новая строка");
+                        });
+                });
+                if show_send {
+                    submit_by_click = send_button(ui, !app.sending);
+                }
+            });
+        });
+    if !app.sending && !app.draft.trim().is_empty() && (submit_by_click || submit_by_key) {
+        app.send_message();
+        ui.memory_mut(|memory| memory.request_focus(edit_id));
+    }
+    if show_send != (app.sending || !app.draft.trim().is_empty()) {
+        ui.ctx().request_repaint();
+    }
+}
+
+fn send_button(ui: &mut Ui, enabled: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(34.0, 34.0),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    response
+        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, "Отправить сообщение"));
+    let fill = if !enabled {
+        Color32::from_rgb(72, 64, 137)
+    } else if response.hovered() {
+        PRIMARY_HOVER
+    } else {
+        PRIMARY
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, 6, fill);
+    if response.has_focus() {
+        painter.rect_stroke(
+            rect,
+            6,
+            Stroke::new(1.0_f32, TITLE),
+            eframe::egui::StrokeKind::Inside,
+        );
+    }
+    let center = rect.center();
+    let tip = center + vec2(6.0, 0.0);
+    let notch = center + vec2(3.0, 0.0);
+    for side in [-1.0, 1.0] {
+        painter.add(Shape::convex_polygon(
+            vec![
+                center + vec2(-7.0, side * 5.7),
+                tip,
+                notch,
+                center + vec2(-7.0, side * 1.3),
+            ],
+            Color32::WHITE,
+            Stroke::NONE,
+        ));
+    }
+    response
+        .on_hover_text(if enabled {
+            "Отправить"
+        } else {
+            "Отправка…"
+        })
+        .clicked()
+}
+
+pub(crate) fn history(ui: &mut Ui, app: &mut App) {
+    let Some(channel) = &app.selected_channel else {
+        match app.chat_kind {
+            ChatKind::Channel => empty_state(ui, "Выберите канал", app.loading_channels),
+            ChatKind::Direct => empty_state(ui, "Выберите диалог", app.direct.loading),
+        }
+        return;
+    };
+    if app.loading_messages && app.messages.is_empty() {
+        empty_state(ui, "Загрузка сообщений", true);
+        return;
+    }
+
+    let mut load_older = false;
+    ScrollArea::vertical()
+        .id_salt(("backspace-history", app.chat_kind, channel))
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if app.has_older {
+                ui.add_space(16.0);
+                ui.vertical_centered(|ui| {
+                    load_older = ui
+                        .add_enabled(
+                            !app.loading_messages,
+                            Button::new(if app.loading_messages {
+                                "Загрузка предыдущих сообщений…"
+                            } else {
+                                "Загрузить предыдущие"
+                            }),
+                        )
+                        .clicked();
+                });
+            } else {
+                welcome(ui, app);
+            }
+            if !app.messages.is_empty() {
+                ui.add_space(16.0);
+            }
+
+            let today = Local::now().date_naive();
+            let mut previous: Option<(&ChatMessage, Option<NaiveDate>)> = None;
+            for message in &app.messages {
+                let time = Local.timestamp_millis_opt(message.created_at).single();
+                let date = time.as_ref().map(DateTime::date_naive);
+                let new_day = previous.is_none_or(|(_, prior_day)| prior_day != date);
+                if new_day && let Some(date) = date {
+                    date_divider(ui, date);
+                }
+                let group_start = new_day
+                    || previous.is_none_or(|(earlier, _)| {
+                        earlier.user_id != message.user_id
+                            || message.created_at.saturating_sub(earlier.created_at) >= GROUP_GAP_MS
+                    });
+                if group_start {
+                    ui.add_space(17.0);
+                }
+                message_row(ui, app, message, time.as_ref(), today, group_start);
+                previous = Some((message, date));
+            }
+            ui.add_space(8.0);
+        });
+    if load_older {
+        app.load_older();
+    }
+}
+
+fn message_row(
+    ui: &mut Ui,
+    app: &App,
+    message: &ChatMessage,
+    time: Option<&DateTime<Local>>,
+    today: NaiveDate,
+    group_start: bool,
+) {
+    let own_account = app
+        .session
+        .as_ref()
+        .map(|session| &session.user)
+        .filter(|user| user.id == message.user_id);
+    let author = message.user.as_ref().or(own_account);
+    let author_name = author.map_or("Участник", display_name);
+    let message_body = crate::message_text(&message.content);
+    let mut row = Frame::NONE
+        .inner_margin(Margin::symmetric(ROW_INSET, 3))
+        .begin(ui);
+    let hovered_time = row
+        .content_ui
+        .horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            let time_slot = if group_start {
+                if let Some(author) = author {
+                    user_avatar(ui, app, author, 40.0);
+                } else {
+                    fallback_avatar(ui, author_name, 40.0);
+                }
+                None
+            } else {
+                Some(ui.allocate_exact_size(vec2(40.0, 21.0), Sense::hover()).0)
+            };
+            ui.vertical(|ui| {
+                ui.take_available_width();
+                ui.spacing_mut().item_spacing.y = 1.0;
+                if group_start {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        ui.label(RichText::new(author_name).font(semibold(15.0)).color(TITLE));
+                        if let Some(time) = time {
+                            ui.label(
+                                RichText::new(message_timestamp(time, today))
+                                    .size(11.0)
+                                    .color(TERTIARY),
+                            );
+                        }
+                    });
+                }
+                ui.add(
+                    Label::new(
+                        RichText::new(message_body.as_ref())
+                            .size(15.0)
+                            .color(MESSAGE),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            });
+            time_slot
+        })
+        .inner;
+    let hover_rect = row
+        .content_ui
+        .min_rect()
+        .expand2(vec2(f32::from(ROW_INSET), 3.0));
+    if ui.rect_contains_pointer(hover_rect) {
+        row.frame.fill = Color32::from_rgb(25, 25, 32);
+        if let (Some(rect), Some(time)) = (hovered_time, time) {
+            ui.painter().text(
+                rect.right_center(),
+                Align2::RIGHT_CENTER,
+                time.format("%H:%M").to_string(),
+                FontId::proportional(11.0),
+                TERTIARY,
+            );
+        }
+    }
+    row.end(ui);
+}
+
+fn welcome(ui: &mut Ui, app: &App) {
+    Frame::NONE
+        .inner_margin(Margin {
+            left: 16,
+            right: 16,
+            top: 32,
+            bottom: 16,
+        })
+        .show(ui, |ui| {
+            ui.take_available_width();
+            match app.chat_kind {
+                ChatKind::Channel => {
+                    let (rect, _) = ui.allocate_exact_size(vec2(68.0, 68.0), Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 34.0, ELEVATED);
+                    ui.painter().text(
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        "#",
+                        FontId::proportional(42.0),
+                        TITLE,
+                    );
+                    ui.add_space(16.0);
+                    ui.label(
+                        RichText::new("Добро пожаловать в канал!")
+                            .size(32.0)
+                            .strong()
+                            .color(TITLE),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Это начало беседы.")
+                            .size(16.0)
+                            .color(SECONDARY),
+                    );
+                }
+                ChatKind::Direct => {
+                    let Some((dialog, viewer)) = current_direct(app) else {
+                        return;
+                    };
+                    let title = dialog.title(&viewer.id);
+                    let partner = dialog.members.iter().find(|member| member.id != viewer.id);
+                    if let Some(partner) = partner {
+                        user_avatar(ui, app, partner, 80.0);
+                    } else {
+                        fallback_avatar(ui, &title, 80.0);
+                    }
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(&title).size(32.0).strong().color(TITLE));
+                    ui.add_space(4.0);
+                    let intro = if dialog.members.len() > 2 {
+                        "Это начало вашей групповой беседы.".into()
+                    } else {
+                        format!("Это начало вашей переписки с @{title}.")
+                    };
+                    ui.label(RichText::new(intro).size(14.0).color(SECONDARY));
+                }
+            }
+            ui.add_space(24.0);
+            let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+            ui.painter().hline(
+                line.x_range(),
+                line.center().y,
+                Stroke::new(1.0_f32, Color32::from_rgb(58, 58, 68)),
+            );
+        });
+}
+
+fn date_divider(ui: &mut Ui, date: NaiveDate) {
+    let width = (ui.available_width() - 2.0 * f32::from(ROW_INSET)).max(0.0);
+    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let painter = ui.painter();
+    let label = painter.layout_no_wrap(full_date(date), semibold(11.0), TERTIARY);
+    let center = row.center();
+    let gap_half = (label.size().x * 0.5 + 14.0).min(width * 0.5);
+    for (from, to) in [
+        (center.x - width * 0.5, center.x - gap_half),
+        (center.x + gap_half, center.x + width * 0.5),
+    ] {
+        if from < to {
+            painter.hline(from..=to, center.y, Stroke::new(1.0_f32, BORDER));
+        }
+    }
+    painter.galley(center - label.size() * 0.5, label, TERTIARY);
+}
+
+fn message_timestamp(time: &DateTime<Local>, today: NaiveDate) -> String {
+    let clock = time.format("%H:%M");
+    let date = time.date_naive();
+    if date == today {
+        format!("Сегодня, {clock}")
+    } else if Some(date) == today.pred_opt() {
+        format!("Вчера, {clock}")
+    } else {
+        time.format("%d.%m.%Y, %H:%M").to_string()
+    }
+}
+
+fn full_date(date: NaiveDate) -> String {
+    const WEEKDAYS: [&str; 7] = [
+        "понедельник",
+        "вторник",
+        "среда",
+        "четверг",
+        "пятница",
+        "суббота",
+        "воскресенье",
+    ];
+    const MONTHS: [&str; 12] = [
+        "января",
+        "февраля",
+        "марта",
+        "апреля",
+        "мая",
+        "июня",
+        "июля",
+        "августа",
+        "сентября",
+        "октября",
+        "ноября",
+        "декабря",
+    ];
+    format!(
+        "{}, {} {} {} г.",
+        WEEKDAYS[date.weekday().num_days_from_monday() as usize],
+        date.day(),
+        MONTHS[date.month0() as usize],
+        date.year(),
+    )
+}
+
+fn empty_state(ui: &mut Ui, title: &str, loading: bool) {
+    ui.add_space((ui.available_height() * 0.35).max(16.0));
+    ui.vertical_centered(|ui| {
+        if loading {
+            ui.spinner();
+        }
+        ui.label(RichText::new(title).size(14.0).color(SECONDARY));
+    });
+}
+
+fn display_name(user: &User) -> &str {
+    user.display_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or(&user.username)
+}
+
+fn fallback_avatar(ui: &mut Ui, name: &str, size: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    ui.painter()
+        .circle_filled(rect.center(), size * 0.5, ELEVATED);
+    let initial = name.chars().next().map_or_else(
+        || "·".into(),
+        |initial| initial.to_uppercase().collect::<String>(),
+    );
+    ui.painter().text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        initial,
+        FontId::proportional((size * 0.4).round()),
+        Color32::WHITE,
+    );
+}
+
+fn person_icon(ui: &Ui, rect: Rect, color: Color32) {
+    let center = rect.center();
+    let stroke = Stroke::new(1.7_f32, color);
+    ui.painter()
+        .circle_stroke(center + vec2(0.5, -4.0), 4.7, stroke);
+    let point = |x, y| Pos2::new(center.x + x, center.y + y);
+    ui.painter().add(CubicBezierShape::from_points_stroke(
+        [
+            point(-8.0, 9.0),
+            point(-7.0, 0.0),
+            point(7.0, 0.0),
+            point(8.0, 9.0),
+        ],
+        false,
+        Color32::TRANSPARENT,
+        stroke,
+    ));
+}
+
+fn plain_enter(ui: &Ui) -> bool {
+    ui.input(|input| {
+        !input
+            .events
+            .iter()
+            .any(|event| matches!(event, Event::Ime(_)))
+            && input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    Event::Key { key: Key::Enter, pressed: true, repeat: false, modifiers, .. }
+                        if modifiers.is_none()
+                )
+            })
+    })
+}

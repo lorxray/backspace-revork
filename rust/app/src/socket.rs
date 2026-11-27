@@ -16,6 +16,7 @@ use url::Url;
 
 use crate::api::{ChatMessage, Session};
 use crate::direct::DirectEvent;
+use crate::ui_roster::Presence;
 
 pub(crate) enum Event {
     Ready,
@@ -27,6 +28,10 @@ pub(crate) enum Event {
         message_id: String,
     },
     Direct(DirectEvent),
+    Presence {
+        user_id: String,
+        status: Presence,
+    },
     VoiceDisconnected {
         channel: String,
         reason: String,
@@ -76,6 +81,11 @@ enum Frame {
         channel_id: String,
         #[serde(rename = "messageId")]
         message_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    PresenceUpdate {
+        user_id: String,
+        status: Presence,
     },
     #[serde(rename_all = "camelCase")]
     VoiceDisconnected {
@@ -261,6 +271,9 @@ where
                     channel_id,
                     message_id,
                 },
+                Ok(Frame::PresenceUpdate { user_id, status }) if ready => {
+                    Event::Presence { user_id, status }
+                }
                 Ok(Frame::VoiceDisconnected {
                     channel_id,
                     user_id,

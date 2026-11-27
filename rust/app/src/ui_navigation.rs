@@ -1,0 +1,885 @@
+use eframe::egui::{
+    self, Align, Align2, Atom, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText,
+    ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, WidgetInfo, WidgetType, pos2, vec2,
+};
+use livekit::prelude::TrackSource;
+
+use crate::{
+    App, ChatKind, SharePhase,
+    api::{Channel, Space},
+    ui::{
+        ACCENT, BORDER, DANGER, ELEVATED, ONLINE, SECONDARY, SIDEBAR, TEXT, display_name, initials,
+        plain_enter, semibold, user_avatar,
+    },
+    ui_assets,
+};
+
+pub(crate) const DEFAULT_WIDTH: f32 = 312.0;
+const RAIL_WIDTH: f32 = 72.0;
+const ROW_HEIGHT: f32 = 34.0;
+
+pub(crate) fn render(ui: &mut Ui, app: &mut App) {
+    let area = ui.max_rect();
+    let split = area.left() + RAIL_WIDTH;
+    let rail_rect = Rect::from_min_max(area.left_top(), pos2(split, area.bottom()));
+    ui.painter()
+        .rect_filled(rail_rect, 0, Color32::from_rgb(23, 23, 31));
+    ui.painter()
+        .vline(split - 0.5, area.y_range(), Stroke::new(1.0_f32, BORDER));
+    let channels = Rect::from_min_max(pos2(split, area.top()), area.right_bottom());
+    ui.painter().rect_filled(channels, 0, SIDEBAR);
+    ui.painter().vline(
+        area.right() - 0.5,
+        area.y_range(),
+        Stroke::new(1.0_f32, BORDER),
+    );
+
+    egui::TopBottomPanel::bottom("backspace-account-controls")
+        .show_separator_line(false)
+        .frame(Frame::NONE.inner_margin(Margin {
+            left: 10,
+            right: 6,
+            top: 8,
+            bottom: 10,
+        }))
+        .show_inside(ui, |ui| {
+            Frame::NONE
+                .fill(Color32::from_rgb(24, 24, 31))
+                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(48, 48, 57)))
+                .corner_radius(14)
+                .inner_margin(Margin::symmetric(8, 6))
+                .show(ui, |ui| {
+                    ui.set_min_width((area.width() - 34.0).max(0.0));
+                    if app.voice_channel.is_some()
+                        || app.voice_connecting
+                        || app.voice_status.is_some()
+                    {
+                        voice_panel(ui, app);
+                        ui.separator();
+                    }
+                    account(ui, app);
+                });
+        });
+
+    let content = ui.available_size();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.allocate_ui_with_layout(
+            vec2(RAIL_WIDTH, content.y),
+            Layout::top_down(Align::Center),
+            |ui| {
+                rail(ui, app);
+            },
+        );
+        ui.allocate_ui_with_layout(
+            vec2((content.x - RAIL_WIDTH - 1.0).max(0.0), content.y),
+            Layout::top_down(Align::Min),
+            |ui| channel_list(ui, app),
+        );
+    });
+}
+
+fn rail(ui: &mut Ui, app: &mut App) {
+    ScrollArea::vertical()
+        .id_salt("backspace-spaces")
+        .auto_shrink([false; 2])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            ui.set_min_width(RAIL_WIDTH);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.add_space(9.0);
+            let direct = app.chat_kind == ChatKind::Direct;
+            if rail_item(
+                ui,
+                "Личные сообщения",
+                direct,
+                |painter, rect, corner, hovered| {
+                    let fill = if direct || hovered {
+                        ACCENT
+                    } else {
+                        Color32::from_rgb(58, 58, 68)
+                    };
+                    painter.painter().rect_filled(rect, corner, fill);
+                    let texture = ui_assets::home_mark(painter.ctx());
+                    let mark = Rect::from_center_size(rect.center(), vec2(15.0, 20.0));
+                    egui::Image::new(&texture).paint_at(painter, mark);
+                },
+            )
+            .clicked()
+                && !direct
+            {
+                app.show_direct();
+            }
+
+            if !app.spaces.is_empty() {
+                let (separator, _) = ui.allocate_exact_size(vec2(RAIL_WIDTH, 2.0), Sense::hover());
+                ui.painter().rect_filled(
+                    Rect::from_center_size(separator.center(), vec2(32.0, 2.0)),
+                    1,
+                    BORDER,
+                );
+            }
+            let mut next = None;
+            for space in &app.spaces {
+                let active = !direct && app.selected_space.as_deref() == Some(&space.id);
+                let clicked = ui
+                    .push_id(&space.id, |ui| {
+                        rail_item(ui, &space.name, active, |ui, rect, corner, _| {
+                            space_icon(ui, app, space, rect, corner);
+                        })
+                    })
+                    .inner
+                    .clicked();
+                if clicked && !active {
+                    next = Some(space.id.clone());
+                }
+            }
+            if let Some(space) = next {
+                app.select_space(space);
+            }
+        });
+}
+
+fn rail_item(
+    ui: &mut Ui,
+    label: &str,
+    active: bool,
+    icon: impl FnOnce(&Ui, Rect, u8, bool),
+) -> egui::Response {
+    let (row, response) = ui.allocate_exact_size(vec2(RAIL_WIDTH, 40.0), Sense::click());
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, active, label));
+    if ui.is_rect_visible(row) {
+        let hovered = response.hovered() || response.has_focus();
+        if active || hovered {
+            let pill = Rect::from_center_size(
+                pos2(row.left() + 1.0, row.center().y),
+                vec2(6.0, if active { 32.0 } else { 16.0 }),
+            );
+            ui.painter().rect_filled(pill, 3, TEXT);
+        }
+        let tile = Rect::from_center_size(row.center(), vec2(40.0, 40.0));
+        icon(ui, tile, if active || hovered { 13 } else { 20 }, hovered);
+    }
+    response.on_hover_text(label)
+}
+
+fn space_icon(ui: &Ui, app: &App, space: &Space, rect: Rect, corner: u8) {
+    if let Some(texture) = space.icon.as_deref().and_then(|url| app.profile_image(url)) {
+        super::ui::paint_avatar_texture(ui, &texture, rect, corner);
+    } else {
+        let colors = super::ui::space_gradient(&space.id, space.avatar_color.as_deref());
+        super::ui::gradient_avatar(ui, rect, corner, initials(&space.name), colors);
+    }
+}
+
+fn channel_list(ui: &mut Ui, app: &mut App) {
+    if app.chat_kind == ChatKind::Direct {
+        direct_header(ui, app);
+    } else {
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            Stroke::new(1.0_f32, BORDER),
+        );
+        let title = app
+            .spaces
+            .iter()
+            .find(|space| app.selected_space.as_deref() == Some(&space.id))
+            .map_or("Backspace", |space| space.name.as_str());
+        let text = rect.shrink2(vec2(16.0, 0.0));
+        ui.painter().with_clip_rect(text).text(
+            text.left_center(),
+            Align2::LEFT_CENTER,
+            title,
+            semibold(15.0),
+            TEXT,
+        );
+    }
+    ScrollArea::vertical()
+        .id_salt("backspace-channels")
+        .auto_shrink([false; 2])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(ui, |ui| {
+            Frame::NONE
+                .inner_margin(Margin::symmetric(8, 10))
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    if app.chat_kind == ChatKind::Direct {
+                        direct_sidebar(ui, app);
+                    } else if app.loading_channels {
+                        ui.spinner().on_hover_text("Загрузка каналов");
+                    } else if app.selected_space.is_none() {
+                        ui.label(RichText::new("Нет пространств").color(SECONDARY));
+                    } else {
+                        space_channels(ui, app);
+                    }
+                });
+        });
+}
+
+fn space_channels(ui: &mut Ui, app: &mut App) {
+    let mut clicked = None;
+    let mut remaining: Vec<_> = app.channels.iter().collect();
+    if let Some(details) = &app.space_details {
+        let mut categories: Vec<_> = details.categories.iter().collect();
+        categories.sort_by_key(|category| category.position);
+        for category in categories {
+            let channels: Vec<_> = remaining
+                .extract_if(.., |channel| {
+                    channel.category_id.as_deref() == Some(&category.id)
+                })
+                .collect();
+            if channels.is_empty() {
+                continue;
+            }
+            let id = ui.make_persistent_id(("category", category.id.as_str()));
+            let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
+            if category_header(ui, &category.name, open).clicked() {
+                open = !open;
+                ui.data_mut(|data| data.insert_temp(id, open));
+            }
+            if open {
+                for channel in channels {
+                    if channel_row(ui, app, channel) {
+                        clicked = Some(channel);
+                    }
+                }
+            }
+            ui.add_space(12.0);
+        }
+    }
+    for channel in remaining {
+        if channel_row(ui, app, channel) {
+            clicked = Some(channel);
+        }
+    }
+    if let Some(channel) = clicked {
+        let id = channel.id.clone();
+        if channel.kind == "voice" {
+            app.join_voice(id);
+        } else {
+            app.select_channel(id);
+        }
+    } else if app.channels.is_empty() {
+        ui.label(RichText::new("Нет доступных каналов").color(SECONDARY));
+    }
+}
+
+fn category_header(ui: &mut Ui, label: &str, open: bool) -> egui::Response {
+    let response = ui.add_sized([ui.available_width(), 22.0], Button::new("").frame(false));
+    let rect = response.rect;
+    let color = if response.hovered() {
+        SECONDARY
+    } else {
+        Color32::from_rgb(139, 139, 151)
+    };
+    let center = pos2(rect.left() + 7.0, rect.center().y);
+    let (a, b, c) = if open {
+        (vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5))
+    } else {
+        (vec2(-1.5, -3.0), vec2(1.5, 0.0), vec2(-1.5, 3.0))
+    };
+    ui.painter()
+        .line_segment([center + a, center + b], Stroke::new(1.2_f32, color));
+    ui.painter()
+        .line_segment([center + b, center + c], Stroke::new(1.2_f32, color));
+    ui.painter().with_clip_rect(rect).text(
+        pos2(rect.left() + 17.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label.to_uppercase(),
+        semibold(11.0),
+        color,
+    );
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, open, label));
+    response
+}
+
+fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> bool {
+    let voice = channel.kind == "voice";
+    if !voice && channel.kind != "text" {
+        return false;
+    }
+    let active = if voice {
+        app.voice_channel.as_deref() == Some(&channel.id)
+    } else {
+        app.selected_channel.as_deref() == Some(&channel.id)
+    };
+    let enabled = !voice || (app.socket_ready && !app.voice_connecting);
+    let (row, response) = ui.allocate_exact_size(
+        vec2(ui.available_width(), ROW_HEIGHT),
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = response.hovered() && enabled || response.has_focus();
+    if active || hovered {
+        let fill = if active {
+            Color32::from_rgb(54, 54, 62)
+        } else {
+            ELEVATED
+        };
+        ui.painter().rect_filled(row, 6, fill);
+    }
+    let color = if active || hovered { TEXT } else { SECONDARY };
+    let icon_center = pos2(row.left() + 17.0, row.center().y);
+    if voice {
+        paint_speaker(ui, icon_center, color);
+    } else {
+        ui.painter().text(
+            icon_center,
+            Align2::CENTER_CENTER,
+            "#",
+            semibold(20.0),
+            color,
+        );
+    }
+    let text = Rect::from_min_max(
+        pos2(row.left() + 34.0, row.top()),
+        row.right_bottom() - vec2(8.0, 0.0),
+    );
+    ui.painter().with_clip_rect(text).text(
+        text.left_center(),
+        Align2::LEFT_CENTER,
+        &channel.name,
+        FontId::proportional(15.0),
+        color,
+    );
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, &channel.name));
+    let response = response.on_hover_text(&channel.name);
+    enabled && response.clicked() && !active
+}
+
+fn paint_speaker(ui: &Ui, center: egui::Pos2, color: Color32) {
+    let pivot = center - vec2(2.5, 0.0);
+    let points = [
+        pivot + vec2(-5.0, -2.5),
+        pivot + vec2(-2.0, -2.5),
+        pivot + vec2(1.5, -6.0),
+        pivot + vec2(1.5, 6.0),
+        pivot + vec2(-2.0, 2.5),
+        pivot + vec2(-5.0, 2.5),
+    ];
+    ui.painter().add(egui::Shape::convex_polygon(
+        points.to_vec(),
+        color,
+        Stroke::NONE,
+    ));
+    for radius in [4.0, 7.0] {
+        let wave: Vec<_> = (-3..=3)
+            .map(|point| {
+                let angle = point as f32 * 0.25;
+                pivot + vec2(2.0 + radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        ui.painter()
+            .add(egui::Shape::line(wave, Stroke::new(1.35_f32, color)));
+    }
+}
+
+fn account(ui: &mut Ui, app: &mut App) {
+    let Some(session) = &app.session else { return };
+    let name = display_name(&session.user);
+    let handle = format!("@{}", session.user.username);
+    let connected = app.voice_channel.is_some() && !app.voice_connecting;
+    let microphone_off = app.voice_muted || app.voice_deafened;
+    let microphone_label = if app.voice_deafened && connected {
+        "Сначала включите звук"
+    } else if microphone_off {
+        "Включить микрофон"
+    } else {
+        "Выключить микрофон"
+    };
+    let audio_label = if app.voice_deafened {
+        "Включить звук"
+    } else {
+        "Выключить звук"
+    };
+    let mut toggle_microphone = false;
+    let mut toggle_audio = false;
+    let mut log_out = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let response = user_avatar(ui, app, &session.user, 32.0);
+        let center = response.rect.right_bottom() - vec2(3.0, 3.0);
+        ui.painter()
+            .circle_filled(center, 6.0, Color32::from_rgb(24, 24, 31));
+        ui.painter().circle_filled(
+            center,
+            4.0,
+            if app.socket_ready { ONLINE } else { SECONDARY },
+        );
+        let width = (ui.available_width() - 114.0).max(28.0);
+        ui.allocate_ui_with_layout(vec2(width, 36.0), Layout::top_down(Align::Min), |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add(egui::Label::new(RichText::new(name).font(semibold(13.0))).truncate());
+            ui.add(egui::Label::new(RichText::new(&handle).size(11.0).color(SECONDARY)).truncate());
+        });
+        toggle_microphone = icon_control(
+            ui,
+            if connected {
+                microphone_label
+            } else {
+                "Микрофон доступен в звонке"
+            },
+            Control::Microphone(microphone_off),
+            connected && app.socket_ready && !app.voice_deafened,
+        )
+        .clicked();
+        toggle_audio = icon_control(
+            ui,
+            if connected {
+                audio_label
+            } else {
+                "Управление звуком доступно в звонке"
+            },
+            Control::Headphones(app.voice_deafened),
+            connected,
+        )
+        .clicked();
+        log_out = icon_control(ui, "Выйти из аккаунта", Control::Logout, true).clicked();
+    });
+    if toggle_microphone {
+        app.toggle_voice_mute();
+    }
+    if toggle_audio {
+        app.toggle_voice_deafen();
+    }
+    if log_out {
+        app.logout();
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Control {
+    Search,
+    Reload,
+    Logout,
+    Microphone(bool),
+    Headphones(bool),
+    Camera(bool),
+    Screen,
+    HangUp,
+    Signal,
+}
+
+fn icon_control(ui: &mut Ui, label: &str, glyph: Control, enabled: bool) -> egui::Response {
+    control_button(ui, label, glyph, enabled, None)
+}
+
+pub(crate) fn camera_control(
+    ui: &mut Ui,
+    label: &str,
+    enabled: bool,
+    active: bool,
+) -> egui::Response {
+    control_button(ui, label, Control::Camera(active), enabled, Some(active))
+}
+
+fn control_button(
+    ui: &mut Ui,
+    label: &str,
+    glyph: Control,
+    enabled: bool,
+    tile_active: Option<bool>,
+) -> egui::Response {
+    let size = if tile_active.is_some() {
+        vec2(ui.available_width(), 34.0)
+    } else {
+        vec2(30.0, 30.0)
+    };
+    let response = ui.add_enabled(enabled, Button::new("").min_size(size).frame(false));
+    let hovered = response.hovered() || response.has_focus();
+    if let Some(active) = tile_active {
+        let fill = if active {
+            Color32::from_rgb(45, 68, 61)
+        } else if hovered {
+            ELEVATED
+        } else {
+            Color32::from_rgb(15, 15, 21)
+        };
+        ui.painter().rect_filled(response.rect, 4, fill);
+    } else if hovered {
+        ui.painter().rect_filled(response.rect, 6, ELEVATED);
+    }
+    let base_color = if matches!(
+        glyph,
+        Control::HangUp | Control::Microphone(true) | Control::Headphones(true)
+    ) {
+        DANGER
+    } else if tile_active == Some(true) {
+        ONLINE
+    } else if hovered {
+        TEXT
+    } else {
+        SECONDARY
+    };
+    let color = if enabled {
+        base_color
+    } else {
+        base_color.gamma_multiply(0.5)
+    };
+    let center = response.rect.center();
+    paint_control(ui, center, glyph, color);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    response.on_hover_text(label).on_disabled_hover_text(label)
+}
+
+fn paint_control(ui: &Ui, center: egui::Pos2, glyph: Control, color: Color32) {
+    let stroke = Stroke::new(1.5_f32, color);
+    let line = |a, b| ui.painter().line_segment([center + a, center + b], stroke);
+    let box_outline = |offset, size, radius| {
+        ui.painter().rect_stroke(
+            Rect::from_center_size(center + offset, size),
+            radius,
+            stroke,
+            StrokeKind::Middle,
+        );
+    };
+    let arc = |radius: f32, offset: egui::Vec2, start: f32, sweep: f32| {
+        let points = (0..=12)
+            .map(|step| {
+                let angle = start + step as f32 / 12.0 * sweep;
+                center + offset + vec2(radius * angle.cos(), radius * angle.sin())
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(points, stroke));
+    };
+    match glyph {
+        Control::Search => {
+            ui.painter()
+                .circle_stroke(center - vec2(2.0, 2.0), 4.5, stroke);
+            line(vec2(1.5, 1.5), vec2(6.0, 6.0));
+        }
+        Control::Reload => {
+            let points: Vec<_> = (0..=20)
+                .map(|step| {
+                    let angle = step as f32 / 20.0 * 5.0;
+                    center + vec2(5.0 * angle.cos(), -5.0 * angle.sin())
+                })
+                .collect();
+            ui.painter().add(egui::Shape::line(points, stroke));
+            line(vec2(1.0, -5.0), vec2(6.0, -5.0));
+            line(vec2(6.0, -5.0), vec2(6.0, -0.5));
+        }
+        Control::Logout => {
+            for (start, end) in [
+                (vec2(0.0, -6.0), vec2(-6.0, -6.0)),
+                (vec2(-6.0, -6.0), vec2(-6.0, 6.0)),
+                (vec2(-6.0, 6.0), vec2(0.0, 6.0)),
+                (vec2(-2.0, 0.0), vec2(7.0, 0.0)),
+                (vec2(4.0, -3.0), vec2(7.0, 0.0)),
+                (vec2(4.0, 3.0), vec2(7.0, 0.0)),
+            ] {
+                line(start, end);
+            }
+        }
+        Control::Microphone(muted) => {
+            box_outline(vec2(0.0, -2.0), vec2(5.0, 9.0), 2);
+            arc(5.0, vec2(0.0, 0.0), 0.0, std::f32::consts::PI);
+            line(vec2(0.0, 5.0), vec2(0.0, 8.0));
+            if muted {
+                line(vec2(-7.0, -6.0), vec2(7.0, 7.0));
+            }
+        }
+        Control::Headphones(muted) => {
+            arc(
+                6.0,
+                vec2(0.0, 2.0),
+                std::f32::consts::PI,
+                std::f32::consts::PI,
+            );
+            for x in [-6.0, 6.0] {
+                box_outline(vec2(x, 3.5), vec2(3.0, 5.0), 1);
+            }
+            if muted {
+                line(vec2(-7.0, -6.0), vec2(7.0, 7.0));
+            }
+        }
+        Control::Camera(active) => {
+            box_outline(vec2(-2.0, 0.0), vec2(10.0, 9.0), 1);
+            for (a, b) in [
+                (vec2(3.0, -1.5), vec2(7.0, -4.0)),
+                (vec2(7.0, -4.0), vec2(7.0, 4.0)),
+                (vec2(7.0, 4.0), vec2(3.0, 1.5)),
+            ] {
+                line(a, b);
+            }
+            if !active {
+                line(vec2(-8.0, -7.0), vec2(8.0, 7.0));
+            }
+        }
+        Control::Screen => {
+            box_outline(vec2(0.0, -1.5), vec2(15.0, 10.0), 1);
+            line(vec2(-5.0, 6.0), vec2(5.0, 6.0));
+            line(vec2(0.0, 3.5), vec2(0.0, 6.0));
+            line(vec2(-2.0, -1.0), vec2(0.0, -3.0));
+            line(vec2(0.0, -3.0), vec2(2.0, -1.0));
+        }
+        Control::HangUp => {
+            arc(8.0, vec2(0.0, 5.0), 3.9, 1.63);
+            for x in [-6.0, 6.0] {
+                ui.painter().rect_filled(
+                    Rect::from_center_size(center + vec2(x, 0.5), vec2(4.0, 5.0)),
+                    1,
+                    color,
+                );
+            }
+        }
+        Control::Signal => {
+            for radius in [5.0, 9.0] {
+                arc(radius, vec2(0.0, 5.5), 3.85, 1.73);
+            }
+            ui.painter()
+                .circle_filled(center + vec2(0.0, 4.0), 1.25, color);
+        }
+    }
+}
+
+fn direct_header(ui: &mut Ui, app: &mut App) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+    ui.painter().hline(
+        rect.x_range(),
+        rect.bottom() - 0.5,
+        Stroke::new(1.0_f32, BORDER),
+    );
+    ui.scope_builder(
+        egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))),
+        |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let id = ui.make_persistent_id("backspace-direct-search");
+                let submit = ui.memory(|m| m.has_focus(id)) && plain_enter(ui);
+                let edit = ui.add_sized(
+                    [(ui.available_width() - 34.0).max(0.0), 29.0],
+                    TextEdit::singleline(&mut app.direct.query)
+                        .id(id)
+                        .hint_text("Найти пользователя")
+                        .margin(Margin::symmetric(8, 4)),
+                );
+                if edit.changed() {
+                    app.direct.query_changed();
+                }
+                let enabled = !app.direct.searching && !app.direct.query.trim().is_empty();
+                if (icon_control(ui, "Найти пользователя", Control::Search, enabled).clicked()
+                    || submit)
+                    && enabled
+                {
+                    app.search_direct();
+                }
+            });
+        },
+    );
+}
+fn direct_sidebar(ui: &mut Ui, app: &mut App) {
+    if app.direct.searching {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Поиск пользователей…").color(SECONDARY));
+        });
+    } else if app.direct.searched && app.direct.results.is_empty() {
+        ui.label(RichText::new("Пользователи не найдены").color(SECONDARY));
+    }
+    let mut open = None;
+    for user in &app.direct.results {
+        let name = format!("{} · @{}", display_name(user), user.username);
+        let response = ui
+            .push_id((&user.id, "direct-user"), |ui| {
+                nav_item(ui, &name, false, !app.direct.opening)
+            })
+            .inner;
+        if response.clicked() {
+            open = Some(user.id.clone());
+        }
+    }
+    if let Some(user) = open {
+        app.open_direct_chat(user);
+    }
+    if app.direct.opening {
+        ui.label(RichText::new("Открываем диалог…").color(SECONDARY));
+    }
+    if let Some(error) = &app.direct.error {
+        ui.label(RichText::new(error).color(DANGER));
+    }
+
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        section_label(ui, "ЛИЧНЫЕ СООБЩЕНИЯ");
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if app.direct.loading {
+                ui.spinner();
+            } else if icon_control(ui, "Обновить список диалогов", Control::Reload, true).clicked()
+            {
+                app.load_direct_channels();
+            }
+        });
+    });
+    if !app.direct.loading && app.direct.channels.is_empty() {
+        ui.label(RichText::new("Нет диалогов").color(SECONDARY));
+    }
+    let Some(session) = &app.session else {
+        return;
+    };
+    let mut selected = None;
+    for dialog in &app.direct.channels {
+        let name = dialog.title(&session.user.id);
+        let active = app.selected_channel.as_deref() == Some(&dialog.id);
+        let response = ui
+            .push_id((&dialog.id, "direct-dialog"), |ui| {
+                nav_item(ui, &name, active, true)
+            })
+            .inner;
+        if response.clicked() && !active {
+            selected = Some(dialog.id.clone());
+        }
+    }
+    if let Some(dialog) = selected {
+        app.select_direct(dialog);
+    }
+}
+
+fn voice_panel(ui: &mut Ui, app: &mut App) {
+    let connected = app.voice_channel.is_some() && !app.voice_connecting;
+    if connected || app.voice_connecting {
+        let name = app
+            .voice_channel
+            .as_deref()
+            .and_then(|id| app.channels.iter().find(|channel| channel.id == id))
+            .map(|channel| channel.name.as_str());
+        let mut leave = false;
+        ui.horizontal(|ui| {
+            let (tile, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
+            let fill = if connected {
+                Color32::from_rgb(44, 65, 61)
+            } else {
+                ELEVATED
+            };
+            ui.painter().rect_filled(tile, 8, fill);
+            paint_control(
+                ui,
+                tile.center(),
+                Control::Signal,
+                if connected { ONLINE } else { SECONDARY },
+            );
+            let width = (ui.available_width() - 38.0).max(0.0);
+            ui.allocate_ui_with_layout(vec2(width, 32.0), Layout::top_down(Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let title = if connected {
+                    "Голосовая связь установлена"
+                } else {
+                    "Подключение к звонку…"
+                };
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(title)
+                            .font(semibold(13.0))
+                            .color(if connected { ONLINE } else { SECONDARY }),
+                    )
+                    .truncate(),
+                )
+                .on_hover_text(title);
+                if let Some(name) = name {
+                    ui.add(
+                        egui::Label::new(RichText::new(name).size(11.0).color(SECONDARY))
+                            .truncate(),
+                    )
+                    .on_hover_text(name);
+                }
+            });
+            let label = if connected {
+                "Отключиться от звонка"
+            } else {
+                "Отменить подключение"
+            };
+            leave = icon_control(ui, label, Control::HangUp, true).clicked();
+        });
+        if leave {
+            app.leave_voice();
+            return;
+        }
+    }
+    if let Some(status) = &app.voice_status {
+        ui.add(egui::Label::new(RichText::new(status).color(DANGER).size(13.0)).truncate())
+            .on_hover_text(status);
+    }
+
+    if connected {
+        let (text, enabled) = match app.share_phase {
+            SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
+            SharePhase::Selecting => ("Отменить выбор", true),
+            SharePhase::Starting => ("Отменить демонстрацию", true),
+            SharePhase::Active => ("Остановить демонстрацию", true),
+            SharePhase::Stopping => ("Демонстрация завершается…", false),
+        };
+        ui.columns(2, |columns| {
+            app.camera_button(&mut columns[0]);
+            let active = app.share_phase == SharePhase::Active;
+            if control_button(
+                &mut columns[1],
+                text,
+                Control::Screen,
+                enabled,
+                Some(active),
+            )
+            .clicked()
+            {
+                if app.share_phase == SharePhase::Idle {
+                    app.open_share_menu();
+                } else {
+                    app.stop_screen_share();
+                }
+            }
+        });
+        if let Some(status) = &app.share_status {
+            ui.label(RichText::new(status).color(DANGER).size(13.0));
+        }
+
+        if !app.video_offers.is_empty() {
+            ui.separator();
+            ui.label(RichText::new("Видео участников").size(12.0));
+            let mut watch = None;
+            ScrollArea::vertical()
+                .id_salt("video-offers")
+                .max_height(105.0)
+                .show(ui, |ui| {
+                    for offer in &app.video_offers {
+                        let selected = app.watched_video.as_ref() == Some(&offer.target);
+                        let kind = if offer.target.source == TrackSource::Camera {
+                            "Камера"
+                        } else {
+                            "Экран"
+                        };
+                        let label = format!("{kind} · {}", offer.name);
+                        if nav_item(ui, &label, selected, true).clicked() {
+                            watch = Some((!selected).then(|| offer.target.clone()));
+                        }
+                    }
+                });
+            if let Some(watch) = watch {
+                app.watch_video(watch);
+            }
+        }
+    }
+}
+
+fn section_label(ui: &mut Ui, label: &str) {
+    ui.label(RichText::new(label).size(12.0).color(SECONDARY).strong());
+}
+
+fn nav_item(ui: &mut Ui, title: &str, selected: bool, enabled: bool) -> egui::Response {
+    let label = RichText::new(title).color(if selected { TEXT } else { SECONDARY });
+    ui.add_enabled(
+        enabled,
+        Button::new((label, Atom::grow()))
+            .truncate()
+            .selected(selected)
+            .frame_when_inactive(selected)
+            .min_size(vec2(ui.available_width(), 32.0)),
+    )
+    .on_hover_text(title)
+}

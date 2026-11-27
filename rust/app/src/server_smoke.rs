@@ -90,6 +90,27 @@ fn isolated_server_native_chat_round_trip() {
     wait_for(&mut app, &mut socket_messages, "channel list", |app, _| {
         !app.loading_channels && app.channels.iter().any(|item| item.id == channel)
     });
+    wait_for(
+        &mut app,
+        &mut socket_messages,
+        "space roster and categories",
+        |app, _| !app.loading_space_details,
+    );
+    let details = app.space_details.as_ref().expect("space details decoded");
+    assert_eq!(Some(details.id.as_str()), app.selected_space.as_deref());
+    assert!(
+        details
+            .members
+            .iter()
+            .any(|member| member.user_id == details.owner_id)
+    );
+    assert!(
+        app.channels
+            .iter()
+            .filter_map(|channel| channel.category_id.as_ref())
+            .all(|id| details.categories.iter().any(|category| category.id == *id))
+    );
+    assert!(!details.categories.is_empty());
     if app.selected_channel.as_deref() != Some(channel.as_str()) {
         app.select_channel(channel.clone());
     }

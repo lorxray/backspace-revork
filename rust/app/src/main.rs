@@ -39,6 +39,11 @@ mod server_smoke;
 mod socket;
 mod system_audio;
 mod ui;
+mod ui_assets;
+mod ui_chat;
+mod ui_login;
+mod ui_navigation;
+mod ui_roster;
 mod voice;
 mod voice_control;
 #[cfg(test)]
@@ -68,6 +73,11 @@ enum Update {
         space: String,
         selection: u64,
         result: Result<Vec<Channel>, ApiError>,
+    },
+    SpaceDetails {
+        space: String,
+        selection: u64,
+        result: Result<ui_roster::SpaceDetails, ApiError>,
     },
     History {
         channel: String,
@@ -151,6 +161,7 @@ pub(crate) struct App {
     runtime: Runtime,
     api: Api,
     repaint: egui::Context,
+    ui_images: ui_assets::ProfileImages,
     tx: mpsc::Sender<Envelope>,
     rx: mpsc::Receiver<Envelope>,
     socket_task: Option<JoinHandle<()>>,
@@ -178,6 +189,9 @@ pub(crate) struct App {
     pub(crate) session: Option<Session>,
     pub(crate) spaces: Vec<Space>,
     pub(crate) channels: Vec<Channel>,
+    pub(crate) space_details: Option<ui_roster::SpaceDetails>,
+    pub(crate) loading_space_details: bool,
+    pub(crate) members_open: bool,
     pub(crate) direct: Directory,
     pub(crate) chat_kind: ChatKind,
     pub(crate) messages: Vec<ChatMessage>,
@@ -220,6 +234,7 @@ impl App {
             runtime: Runtime::new()?,
             api: Api::new()?,
             repaint: ctx.clone(),
+            ui_images: ui_assets::ProfileImages::default(),
             tx,
             rx,
             socket_task: None,
@@ -249,6 +264,9 @@ impl App {
             session: None,
             spaces: Vec::new(),
             channels: Vec::new(),
+            space_details: None,
+            loading_space_details: false,
+            members_open: true,
             direct: Directory::default(),
             chat_kind: ChatKind::Channel,
             messages: Vec::new(),
@@ -331,6 +349,9 @@ impl App {
         self.selected_channel = None;
         self.spaces.clear();
         self.channels.clear();
+        self.space_details = None;
+        self.loading_space_details = false;
+        self.ui_images = ui_assets::ProfileImages::default();
         self.direct = Directory::default();
         self.chat_kind = ChatKind::Channel;
         self.messages.clear();
@@ -832,12 +853,27 @@ impl App {
                 self.switch_channel(None, ChatKind::Channel);
             }
             self.channels.clear();
+            self.space_details = None;
         }
         self.selected_space = Some(space.clone());
         self.space_selection += 1;
         self.loading_channels = true;
         self.status = None;
         let selection = self.space_selection;
+        self.loading_space_details = true;
+        let details_api = self.api.clone();
+        let details_space = space.clone();
+        let details_session = session.clone();
+        self.launch(async move {
+            let result = details_api
+                .space_details(&details_session, &details_space)
+                .await;
+            Update::SpaceDetails {
+                space: details_space,
+                selection,
+                result,
+            }
+        });
         let api = self.api.clone();
         self.launch(async move {
             let result = api.channels(&session, &space).await;
@@ -902,6 +938,16 @@ impl App {
         if self.has_older {
             self.load_history(true);
         }
+    }
+
+    pub(crate) fn profile_image(&self, reference: &str) -> Option<egui::TextureHandle> {
+        self.ui_images.get(
+            &self.repaint,
+            self.runtime.handle(),
+            &self.api,
+            &self.session.as_ref()?.origin,
+            reference,
+        )
     }
 
     pub(crate) fn send_message(&mut self) {
@@ -1030,6 +1076,16 @@ impl App {
                 }
             }
             socket::Event::Direct(event) => self.apply_direct_event(event),
+            socket::Event::Presence { user_id, status } => {
+                if let Some(member) = self.space_details.as_mut().and_then(|details| {
+                    details
+                        .members
+                        .iter_mut()
+                        .find(|member| member.user_id == user_id)
+                }) {
+                    member.user.status = status;
+                }
+            }
             socket::Event::VoiceDisconnected { channel, reason } => {
                 if self.voice_channel.as_deref() == Some(&channel) {
                     self.leave_voice();
@@ -1097,6 +1153,8 @@ impl App {
                     } else {
                         self.selected_space = None;
                         self.channels.clear();
+                        self.space_details = None;
+                        self.loading_space_details = false;
                         if self.chat_kind == ChatKind::Channel {
                             self.switch_channel(None, ChatKind::Channel);
                         }
@@ -1135,6 +1193,18 @@ impl App {
                         }
                     }
                     Err(error) => self.report(error),
+                }
+            }
+            Update::SpaceDetails {
+                space,
+                selection,
+                result,
+            } if self.selected_space.as_deref() == Some(&space)
+                && self.space_selection == selection =>
+            {
+                self.loading_space_details = false;
+                if let Ok(details) = result {
+                    self.space_details = Some(details);
                 }
             }
             Update::History {
@@ -1286,8 +1356,8 @@ fn main() -> eframe::Result<()> {
     ))
     .ok();
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1140.0, 760.0])
-        .with_min_inner_size([800.0, 520.0]);
+        .with_inner_size([1200.0, 800.0])
+        .with_min_inner_size([640.0, 420.0]);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
