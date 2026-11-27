@@ -5,6 +5,7 @@ use eframe::egui::{
 
 use crate::{
     App, ChatKind, api::User, dm_call, ui_assets, ui_chat, ui_login, ui_navigation, ui_roster,
+    ui_voice,
 };
 
 pub(crate) const BASE: Color32 = rgb(0x0b0b10);
@@ -16,7 +17,8 @@ pub(crate) const DANGER: Color32 = rgb(0xfca5a5);
 pub(crate) const ONLINE: Color32 = rgb(0x86efac);
 pub(crate) const SECONDARY: Color32 = rgb(0xa0a0aa);
 pub(crate) const TEXT: Color32 = rgb(0xefefef);
-const CHAT: Color32 = rgb(0x13131a);
+const CHAT: Color32 = rgb(0x15151b);
+const VOICE: Color32 = rgb(0x101015);
 const INPUT: Color32 = rgb(0x111118);
 const BORDER_SOFT: Color32 = rgb(0x2a2a36);
 const INTER: &str = "Inter";
@@ -112,10 +114,13 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         .frame(Frame::NONE.fill(BASE))
         .show(ctx, |ui| ui_navigation::render(ui, app));
 
+    let voice_page = app.viewing_voice && app.voice_channel.is_some();
+    let content_fill = if voice_page { VOICE } else { CHAT };
     if app.preferences.members
         && can_show_members(ctx)
         && app.chat_kind == ChatKind::Channel
         && app.selected_space.is_some()
+        && (!voice_page || app.voice_is_space())
     {
         egui::SidePanel::right("backspace-members")
             .exact_width(ui_roster::WIDTH)
@@ -135,7 +140,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     egui::TopBottomPanel::top("backspace-channel-header")
         .frame(
             Frame::NONE
-                .fill(CHAT)
+                .fill(content_fill)
                 .inner_margin(Margin::symmetric(header_inset, 0)),
         )
         .show(ctx, |ui| {
@@ -144,21 +149,31 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 .max_rect()
                 .expand2(vec2(f32::from(header_inset), 0.0))
                 .x_range();
-            ui_chat::header(ui, app);
+            if voice_page {
+                ui_voice::header(ui, app);
+            } else {
+                ui_chat::header(ui, app);
+            }
             ui.painter()
                 .hline(range, top + 47.5, Stroke::new(1.0_f32, BORDER));
         });
 
-    if app.selected_channel.is_some() && app.watched_video.is_none() {
+    if voice_page {
+        egui::TopBottomPanel::bottom("backspace-voice-controls")
+            .frame(Frame::NONE.fill(VOICE))
+            .show(ctx, |ui| ui_voice::controls(ui, app));
+    } else if app.selected_channel.is_some() && app.watched_video.is_none() {
         egui::TopBottomPanel::bottom("backspace-composer")
             .frame(Frame::NONE.fill(CHAT))
             .show(ctx, |ui| ui_chat::composer(ui, app));
     }
     egui::CentralPanel::default()
-        .frame(Frame::NONE.fill(CHAT))
+        .frame(Frame::NONE.fill(content_fill))
         .show(ctx, |ui| {
             if app.watched_video.is_some() {
                 video_view(ui, app);
+            } else if voice_page {
+                ui_voice::participants(ui, app);
             } else {
                 ui_chat::history(ui, app);
             }
@@ -265,7 +280,29 @@ fn sidebar_reserves_chat_space_at_supported_window_sizes_and_zoom() {
             "navigation width {nav} in {bounds} at {zoom}"
         );
         assert!(bounds - nav >= 230.0, "the chat remains usable after zoom");
+        let composer = PanelState::load(&ctx, Id::new("backspace-composer"))
+            .unwrap()
+            .size()
+            .y;
+        assert!(
+            composer <= 58.0,
+            "empty composer takes {composer} points at {zoom}"
+        );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn voice_gif_is_visible_only_after_joining_its_voice_channel() {
+    let mut app = App::new(&Context::default()).unwrap();
+    app.voice_channel = Some("voice-room".into());
+    app.voice_space = Some("space".into());
+    assert!(!app.show_channel_gif("voice-room"));
+    app.voice_active = true;
+    assert!(app.show_channel_gif("voice-room"));
+    assert!(!app.show_channel_gif("other-room"));
+    app.leave_voice();
+    assert!(!app.show_channel_gif("voice-room"));
 }
 
 pub(crate) fn display_name(user: &User) -> &str {
@@ -433,7 +470,12 @@ fn video_view(ui: &mut Ui, app: &mut App) {
         if let Some(offer) = offer {
             ui.label(RichText::new(&offer.name).strong());
         }
-        if ui.button("Вернуться в чат").clicked() {
+        let label = if app.viewing_voice {
+            "К участникам звонка"
+        } else {
+            "Вернуться в чат"
+        };
+        if ui.button(label).clicked() {
             app.watch_video(None);
         }
     });

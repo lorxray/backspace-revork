@@ -27,6 +27,8 @@ pub(crate) struct Preferences {
     pub(crate) animate: bool,
     pub(crate) remember: bool,
     pub(crate) audio: Selection,
+    pub(crate) sound_effects: u16,
+    pub(crate) all_message_sounds: bool,
 }
 
 impl Default for Preferences {
@@ -38,6 +40,8 @@ impl Default for Preferences {
             animate: true,
             remember: true,
             audio: Selection::default(),
+            sound_effects: 100,
+            all_message_sounds: false,
         }
     }
 }
@@ -93,6 +97,7 @@ impl Profile {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
         preferences.zoom = preferences.zoom.clamp(75, 150);
+        preferences.sound_effects = preferences.sound_effects.min(200);
         preferences
     }
 

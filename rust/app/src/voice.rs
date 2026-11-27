@@ -28,6 +28,7 @@ pub(crate) enum CallEvent {
     SpeakersChanged,
     PublishPermissionsChanged,
     MicrophoneFailed(String),
+    StreamWatcher { identity: String, watching: bool },
 }
 
 #[derive(PartialEq, Eq)]
@@ -320,8 +321,20 @@ impl Call {
                 {
                     return Some(CallEvent::RemoteVideoChanged);
                 }
-                RoomEvent::ParticipantDisconnected(_) => {
+                RoomEvent::ParticipantConnected(_) | RoomEvent::ParticipantDisconnected(_) => {
                     return Some(CallEvent::RemoteVideoChanged);
+                }
+                RoomEvent::DataReceived {
+                    payload,
+                    participant: Some(participant),
+                    ..
+                } => {
+                    if let Some(watching) = self.watcher_ping(&payload) {
+                        return Some(CallEvent::StreamWatcher {
+                            identity: participant.identity().to_string(),
+                            watching,
+                        });
+                    }
                 }
                 RoomEvent::ActiveSpeakersChanged { .. } => return Some(CallEvent::SpeakersChanged),
                 RoomEvent::ParticipantPermissionChanged { participant, .. }
@@ -345,6 +358,35 @@ impl Call {
                 _ => {}
             }
         }
+    }
+
+    fn watcher_ping(&self, bytes: &[u8]) -> Option<bool> {
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Ping {
+            #[serde(rename = "type")]
+            kind: String,
+            target: Option<String>,
+            target_identity: Option<String>,
+            watching: bool,
+        }
+        if bytes.len() > 1024 {
+            return None;
+        }
+        let message: Ping = serde_json::from_slice(bytes).ok()?;
+        if message.kind != "stream_watch" {
+            return None;
+        }
+        let local = self.room.local_participant().identity();
+        let (user, _) = local
+            .as_str()
+            .split_once(':')
+            .unwrap_or((local.as_str(), ""));
+        let matches = message.target_identity.as_deref().map_or_else(
+            || message.target.as_deref() == Some(user),
+            |identity| identity == local.as_str(),
+        );
+        matches.then_some(message.watching)
     }
 
     pub(crate) async fn close(mut self) -> Result<(), String> {

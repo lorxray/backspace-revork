@@ -114,6 +114,8 @@ impl From<DirectMessage> for ChatMessage {
             user: message.user,
             created_at: message.created_at,
             attachments: message.attachments,
+            mention_everyone: false,
+            mention_role_ids: Vec::new(),
         }
     }
 }
@@ -219,6 +221,7 @@ pub(crate) enum Update {
 
 impl App {
     pub(crate) fn show_direct(&mut self) {
+        self.show_text_view();
         if self.chat_kind != ChatKind::Direct {
             self.switch_channel(None, ChatKind::Direct);
             self.status = None;
@@ -281,6 +284,7 @@ impl App {
     }
 
     pub(crate) fn select_direct(&mut self, channel: String) {
+        self.show_text_view();
         self.select_chat(channel, ChatKind::Direct);
     }
 
@@ -362,7 +366,19 @@ impl App {
                     self.load_direct_channels();
                 }
             }
-            DirectEvent::MessageCreated { message } => self.apply_direct_message(message, false),
+            DirectEvent::MessageCreated { message } => {
+                if matches!(message.kind, DirectMessageKind::User) {
+                    self.realtime_message_sound(
+                        &message.id,
+                        &message.user_id,
+                        true,
+                        message.display_content(),
+                        false,
+                        &[],
+                    );
+                }
+                self.apply_direct_message(message, false);
+            }
             DirectEvent::MessageUpdated { message } => self.apply_direct_message(message, true),
             DirectEvent::MessageDeleted {
                 dm_channel_id,

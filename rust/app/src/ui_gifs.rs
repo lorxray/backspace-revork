@@ -14,6 +14,12 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     let Some(destination) = app.gif_picker.target.clone() else {
         return;
     };
+    if let Destination::Voice { channel, .. } = &destination
+        && !app.show_channel_gif(channel)
+    {
+        app.gif_picker.target = None;
+        return;
+    }
     let voice = matches!(destination, Destination::Voice { .. });
     let removable = matches!(&destination, Destination::Voice { channel, .. } if app.channels.iter()
         .find(|item| &item.id == channel)

@@ -29,6 +29,7 @@ pub(crate) enum Event {
     Reconnecting,
     AuthenticationFailed,
     Changed(ChatMessage),
+    Received(ChatMessage),
     Deleted {
         channel_id: String,
         message_id: String,
@@ -364,11 +365,8 @@ where
                     notify(Event::AuthenticationFailed).await;
                     return Outcome::Done;
                 }
-                Ok(Frame::MessageCreated { message } | Frame::MessageUpdated { message })
-                    if ready =>
-                {
-                    Event::Changed(message)
-                }
+                Ok(Frame::MessageCreated { message }) if ready => Event::Received(message),
+                Ok(Frame::MessageUpdated { message }) if ready => Event::Changed(message),
                 Ok(Frame::MessageDeleted {
                     channel_id,
                     message_id,

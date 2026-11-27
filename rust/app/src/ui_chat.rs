@@ -148,7 +148,7 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     }
 }
 
-fn members_button(ui: &mut Ui, open: bool) -> bool {
+pub(crate) fn members_button(ui: &mut Ui, open: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     response.widget_info(|| {
         WidgetInfo::selected(WidgetType::Checkbox, true, open, "Список участников")
@@ -215,13 +215,13 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
             left: 12,
             right: 12,
             top: 4,
-            bottom: 12,
+            bottom: 10,
         })
         .inner_margin(Margin {
             left: 10,
             right: 4,
-            top: 4,
-            bottom: 4,
+            top: 2,
+            bottom: 2,
         })
         .fill(Color32::from_rgb(20, 20, 26))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 36, 42)))
@@ -233,7 +233,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
             color: Color32::from_black_alpha(51),
         })
         .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
+            ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let send_width = if show_send { 38.0 } else { 0.0 };
                 let input_width = (ui.available_width() - send_width - 41.0).max(24.0);
@@ -243,6 +243,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                     ui.visuals_mut().weak_text_color = Some(TERTIARY);
                     ScrollArea::vertical()
                         .id_salt(("composer-scroll", edit_id))
+                        .min_scrolled_height(0.0)
                         .auto_shrink([false, true])
                         .max_height(input_limit)
                         .show(ui, |ui| {
@@ -251,11 +252,11 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                                     .id(edit_id)
                                     .font(TextStyle::Body)
                                     .text_color(MESSAGE)
-                                    .hint_text(hint)
+                                    .hint_text(RichText::new(hint).color(TERTIARY))
                                     .desired_rows(1)
                                     .desired_width(input_width)
                                     .frame(false)
-                                    .margin(Margin::symmetric(4, 8))
+                                    .margin(Margin::symmetric(4, 6))
                                     .return_key(KeyboardShortcut::new(
                                         Modifiers::SHIFT,
                                         Key::Enter,
@@ -265,7 +266,12 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                         });
                 });
                 open_gif = ui
-                    .add_enabled(!app.sending, Button::new("GIF").min_size(vec2(36.0, 30.0)))
+                    .add_enabled(
+                        !app.sending,
+                        Button::new(RichText::new("GIF").size(11.0).color(TERTIARY))
+                            .frame(false)
+                            .min_size(vec2(36.0, 30.0)),
+                    )
                     .on_hover_text("Найти и отправить GIF")
                     .clicked();
                 if show_send {
@@ -289,7 +295,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
 
 fn send_button(ui: &mut Ui, enabled: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(
-        vec2(34.0, 34.0),
+        vec2(32.0, 30.0),
         if enabled {
             Sense::click()
         } else {

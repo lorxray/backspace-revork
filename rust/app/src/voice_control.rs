@@ -40,6 +40,10 @@ pub(crate) enum Event {
     PublishPermissionsChanged,
     SpeakersChanged,
     AudioProblem(Option<String>),
+    StreamWatcher {
+        identity: String,
+        watching: bool,
+    },
     Ended(Option<String>),
 }
 
@@ -189,6 +193,7 @@ pub(crate) async fn run<F, Response>(
                     },
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
                     Some(CallEvent::SpeakersChanged) => Event::SpeakersChanged,
+                    Some(CallEvent::StreamWatcher { identity, watching }) => Event::StreamWatcher { identity, watching },
                     Some(CallEvent::MicrophoneFailed(problem)) => {
                         let requested = applied;
                         let _ = call.set_muted(true, || false).await;

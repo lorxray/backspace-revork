@@ -314,13 +314,13 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel, edit_vibe: &mut Option
     let active = if voice {
         app.voice_channel.as_deref() == Some(&channel.id)
     } else {
-        app.selected_channel.as_deref() == Some(&channel.id)
+        !app.viewing_voice && app.selected_channel.as_deref() == Some(&channel.id)
     };
     let enabled = !voice || (app.socket_ready && !app.voice_connecting);
     let (row, response) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
-            if app.preferences.compact { 29.0 } else { 34.0 },
+            if app.preferences.compact { 28.0 } else { 32.0 },
         ),
         if enabled {
             Sense::click()
@@ -336,6 +336,13 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel, edit_vibe: &mut Option
             ELEVATED
         };
         ui.painter().rect_filled(row, 6, fill);
+        if active {
+            ui.painter().rect_filled(
+                Rect::from_min_size(row.left_center() - vec2(0.0, 8.0), vec2(2.0, 16.0)),
+                1,
+                SECONDARY,
+            );
+        }
     }
     let color = if active || hovered { TEXT } else { SECONDARY };
     let icon_center = pos2(row.left() + 17.0, row.center().y);
@@ -365,13 +372,20 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel, edit_vibe: &mut Option
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, &channel.name));
     let response = response.on_hover_text(&channel.name);
     if voice {
-        voice_occupants(ui, app, &channel.id);
-        let gif = channel.topic.as_deref().and_then(crate::gifs::vibe_url);
-        if crate::ui_gifs::channel_image(ui, app, gif.as_ref(), app.can_manage_vibe(&channel.id)) {
-            *edit_vibe = Some(channel.id.clone());
+        if app.show_channel_gif(&channel.id) {
+            let gif = channel.topic.as_deref().and_then(crate::gifs::vibe_url);
+            if crate::ui_gifs::channel_image(
+                ui,
+                app,
+                gif.as_ref(),
+                app.can_manage_vibe(&channel.id),
+            ) {
+                *edit_vibe = Some(channel.id.clone());
+            }
         }
+        voice_occupants(ui, app, &channel.id);
     }
-    enabled && response.clicked() && !active
+    enabled && response.clicked() && (!active || (voice && !app.viewing_voice))
 }
 
 fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
@@ -540,15 +554,24 @@ fn account(ui: &mut Ui, app: &mut App) {
             4.0,
             if app.socket_ready { ONLINE } else { SECONDARY },
         );
-        let width = (ui.available_width() - 3.0 * (32.0 + ui.spacing().item_spacing.x)).max(0.0);
+        let width = (ui.available_width() - 3.0 * (30.0 + ui.spacing().item_spacing.x)).max(0.0);
         if width >= 26.0 {
-            ui.allocate_ui_with_layout(vec2(width, 34.0), Layout::top_down(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                ui.add(egui::Label::new(RichText::new(name).font(semibold(13.0))).truncate());
-                ui.add(
-                    egui::Label::new(RichText::new(&handle).size(11.0).color(SECONDARY)).truncate(),
-                );
-            });
+            let (text, _) = ui.allocate_exact_size(vec2(width, 31.0), Sense::hover());
+            let painter = ui.painter().with_clip_rect(text);
+            painter.text(
+                text.left_top() + vec2(0.0, 1.0),
+                Align2::LEFT_TOP,
+                name,
+                semibold(13.0),
+                TEXT,
+            );
+            painter.text(
+                text.left_bottom() - vec2(0.0, 1.0),
+                Align2::LEFT_BOTTOM,
+                &handle,
+                FontId::proportional(11.0),
+                SECONDARY,
+            );
         }
         toggle_microphone = icon_control(
             ui,
@@ -952,33 +975,38 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                 Control::Signal,
                 if connected { ONLINE } else { SECONDARY },
             );
-            let width = (ui.available_width() - 38.0).max(0.0);
-            ui.allocate_ui_with_layout(vec2(width, 32.0), Layout::top_down(Align::Min), |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+            let width = (ui.available_width() - 30.0 - ui.spacing().item_spacing.x).max(0.0);
+            let (rect, open) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+            {
                 let title = if connected {
-                    "Голосовая связь установлена"
+                    "Голос подключён"
                 } else if matches!(app.dm_call, dm_call::State::Outgoing { .. }) {
                     "Вызов…"
                 } else {
                     "Подключение к звонку…"
                 };
-                ui.add(
-                    egui::Label::new(
-                        RichText::new(title)
-                            .font(semibold(13.0))
-                            .color(if connected { ONLINE } else { SECONDARY }),
-                    )
-                    .truncate(),
-                )
-                .on_hover_text(title);
+                let painter = ui.painter().with_clip_rect(rect);
+                painter.text(
+                    rect.left_top() + vec2(0.0, 1.0),
+                    Align2::LEFT_TOP,
+                    title,
+                    semibold(13.0),
+                    if connected { ONLINE } else { SECONDARY },
+                );
                 if let Some(name) = &name {
-                    ui.add(
-                        egui::Label::new(RichText::new(name).size(11.0).color(SECONDARY))
-                            .truncate(),
-                    )
-                    .on_hover_text(name);
+                    painter.text(
+                        rect.left_bottom() - vec2(0.0, 1.0),
+                        Align2::LEFT_BOTTOM,
+                        name,
+                        FontId::proportional(11.0),
+                        SECONDARY,
+                    );
                 }
-            });
+            }
+            if open.on_hover_text("Открыть звонок").clicked() && app.voice_channel.is_some()
+            {
+                app.viewing_voice = true;
+            }
             let label = if connected {
                 "Отключиться от звонка"
             } else {
@@ -996,25 +1024,9 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
     }
 
     if connected {
-        if matches!(app.dm_call, dm_call::State::Active { .. })
-            && let Some(channel) = app.voice_channel.as_deref()
-        {
-            voice_occupants(ui, app, channel);
-        }
-        if let Some(hint) = app
-            .microphone_blocker()
-            .or_else(|| app.voice_muted.then_some("Микрофон выключен."))
-        {
-            ui.label(RichText::new(hint).color(SECONDARY).size(12.0));
-        } else if app.microphone_starting() {
+        if app.microphone_starting() {
             ui.label(
                 RichText::new("Микрофон запускается…")
-                    .color(SECONDARY)
-                    .size(12.0),
-            );
-        } else {
-            ui.label(
-                RichText::new("Микрофон включён")
                     .color(SECONDARY)
                     .size(12.0),
             );
@@ -1022,37 +1034,15 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
         if let Some(error) = &app.audio_error {
             ui.label(RichText::new(error).color(DANGER).size(12.0));
         }
-        let (text, enabled) = match app.share_phase {
-            SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
-            SharePhase::Selecting => ("Отменить выбор", true),
-            SharePhase::Starting => ("Отменить демонстрацию", true),
-            SharePhase::Active => ("Остановить демонстрацию", true),
-            SharePhase::Stopping => ("Демонстрация завершается…", false),
-        };
         ui.columns(2, |columns| {
             app.camera_button(&mut columns[0]);
-            let active = app.share_phase == SharePhase::Active;
-            if control_button(
-                &mut columns[1],
-                text,
-                Control::Screen,
-                enabled,
-                Some(active),
-            )
-            .clicked()
-            {
-                if app.share_phase == SharePhase::Idle {
-                    app.open_share_menu();
-                } else {
-                    app.stop_screen_share();
-                }
-            }
+            screen_button(&mut columns[1], app);
         });
         if let Some(status) = &app.share_status {
             ui.label(RichText::new(status).color(DANGER).size(13.0));
         }
 
-        if !app.video_offers.is_empty() {
+        if !app.viewing_voice && !app.video_offers.is_empty() {
             ui.separator();
             ui.label(RichText::new("Видео участников").size(12.0));
             let mut watch = None;
@@ -1078,6 +1068,78 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
             }
         }
     }
+}
+
+fn screen_button(ui: &mut Ui, app: &mut App) {
+    let (text, enabled) = match app.share_phase {
+        SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
+        SharePhase::Selecting => ("Отменить выбор", true),
+        SharePhase::Starting => ("Отменить демонстрацию", true),
+        SharePhase::Active => ("Остановить демонстрацию", true),
+        SharePhase::Stopping => ("Демонстрация завершается…", false),
+    };
+    if control_button(
+        ui,
+        text,
+        Control::Screen,
+        enabled,
+        Some(app.share_phase == SharePhase::Active),
+    )
+    .clicked()
+    {
+        if app.share_phase == SharePhase::Idle {
+            app.open_share_menu()
+        } else {
+            app.stop_screen_share()
+        }
+    }
+}
+
+pub(crate) fn call_controls(ui: &mut Ui, app: &mut App) {
+    let blocker = app.microphone_blocker();
+    let label = blocker.unwrap_or(if app.voice_muted {
+        "Включить микрофон"
+    } else {
+        "Выключить микрофон"
+    });
+    if icon_control(
+        ui,
+        label,
+        Control::Microphone(app.voice_muted),
+        blocker.is_none(),
+    )
+    .clicked()
+    {
+        app.toggle_voice_mute();
+    }
+    let label = if app.voice_deafened {
+        "Включить звук"
+    } else {
+        "Выключить звук"
+    };
+    if icon_control(
+        ui,
+        label,
+        Control::Headphones(app.voice_deafened),
+        app.media_room.is_some(),
+    )
+    .clicked()
+    {
+        app.toggle_voice_deafen();
+    }
+    ui.allocate_ui(vec2(37.0, 34.0), |ui| app.camera_button(ui));
+    ui.allocate_ui(vec2(37.0, 34.0), |ui| screen_button(ui, app));
+    if icon_control(ui, "Отключиться", Control::HangUp, true).clicked() {
+        app.leave_voice();
+    }
+}
+
+pub(crate) fn voice_glyph(ui: &Ui, at: egui::Pos2) {
+    paint_speaker(ui, at, SECONDARY);
+}
+
+pub(crate) fn voice_mute_glyph(ui: &Ui, at: egui::Pos2, color: Color32) {
+    paint_control(ui, at, Control::Microphone(true), color);
 }
 
 fn section_label(ui: &mut Ui, label: &str) {

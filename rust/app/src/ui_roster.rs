@@ -111,6 +111,9 @@ fn hex_color(color: &str) -> Option<Color32> {
 }
 
 impl Member {
+    pub(crate) fn has_any_role(&self, ids: &[String]) -> bool {
+        self.roles.iter().any(|role| ids.contains(&role.id))
+    }
     pub(crate) fn name(&self) -> &str {
         self.nickname
             .as_deref()
@@ -294,7 +297,15 @@ fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
         let dot = pos2(rect.left() + 36.0, rect.center().y + 12.0);
         content.painter().circle_filled(dot, 6.0, row_background);
         content.painter().circle_filled(dot, 3.0, status.color());
-        content.vertical(|ui| {
+        let text_width = content.available_width();
+        let text_height = if custom_status.is_some() { 29.0 } else { 18.0 };
+        let (text, _) = content.allocate_exact_size(vec2(text_width, text_height), Sense::hover());
+        let mut text = content.new_child(
+            UiBuilder::new()
+                .max_rect(text)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        text.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
             ui.add(
                 egui::Label::new(

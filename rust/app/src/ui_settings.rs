@@ -167,7 +167,23 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                     ui.checkbox(&mut app.preferences.members, "Показывать список участников");
                     ui.checkbox(&mut app.preferences.animate, "Воспроизводить анимацию GIF");
                 }
-                Page::Voice => app.audio_settings(ui),
+                Page::Voice => {
+                    app.audio_settings(ui);
+                    ui.add_space(13.0);
+                    ui.label(RichText::new("Звуки Backspace").strong());
+                    ui.add(
+                        egui::Slider::new(&mut app.preferences.sound_effects, 0..=200)
+                            .suffix("%")
+                            .text("Громкость"),
+                    );
+                    ui.checkbox(
+                        &mut app.preferences.all_message_sounds,
+                        "Звук для всех новых сообщений",
+                    );
+                    if ui.button("Проверить звук").clicked() {
+                        app.play_sound(crate::sounds::Cue::Message);
+                    }
+                }
             }
             if let Some(error) = &app.settings_error {
                 ui.label(RichText::new(error).color(DANGER));

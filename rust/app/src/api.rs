@@ -57,6 +57,7 @@ pub struct User {
     pub avatar_color: Option<String>,
     pub home_instance: Option<String>,
     pub home_user_id: Option<String>,
+    pub(crate) status: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -92,6 +93,10 @@ pub struct ChatMessage {
     pub created_at: i64,
     #[serde(default)]
     pub(crate) attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub(crate) mention_everyone: bool,
+    #[serde(default)]
+    pub(crate) mention_role_ids: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

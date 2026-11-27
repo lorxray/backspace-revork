@@ -20,6 +20,7 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 5 | Uploaded user avatars in chat, profiles, direct messages and voice | Implemented. Server filename resolution and image retrieval tested |
 | 5 | Session restoration, settings, responsive layout and speaking rings | Implemented for Windows. Session validated against Backspace after restart |
 | 5 | Chat GIF picker, animated GIF playback, and voice-channel GIFs | Implemented. Voice GIF topic format matches WebView. Search uses the server's Klipy configuration |
+| 5 | Voice call page and original Backspace sounds | Implemented. Voice artwork is visible only after joining its channel. Original cues decode and message playback was verified through Windows |
 | 5 | Global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
 
 `rust-anything` classified 249 web UI files as UI. Desktop behavior needs native

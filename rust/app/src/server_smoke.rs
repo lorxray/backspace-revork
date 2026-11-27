@@ -27,7 +27,7 @@ fn wait_for(
                 && *revision == app.socket_revision
             {
                 match event {
-                    socket::Event::Changed(message) => {
+                    socket::Event::Changed(message) | socket::Event::Received(message) => {
                         socket_messages.insert(message.id.clone());
                     }
                     socket::Event::Direct(DirectEvent::MessageCreated { message }) => {

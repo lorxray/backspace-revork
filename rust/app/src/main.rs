@@ -42,6 +42,7 @@ mod screen_smoke;
 #[cfg(test)]
 mod server_smoke;
 mod socket;
+mod sounds;
 mod ui;
 mod ui_assets;
 mod ui_audio_devices;
@@ -51,6 +52,7 @@ mod ui_login;
 mod ui_navigation;
 mod ui_roster;
 mod ui_settings;
+mod ui_voice;
 mod voice;
 mod voice_control;
 mod voice_roster;
@@ -184,6 +186,11 @@ pub(crate) struct App {
     pub(crate) preferences: profile::Preferences,
     pub(crate) settings_page: Option<ui_settings::Page>,
     pub(crate) settings_error: Option<String>,
+    sound_player: sounds::SoundPlayer,
+    voice_sounds: sounds::VoiceSounds,
+    recent_alerts: sounds::RecentAlerts,
+    stream_watchers: HashSet<String>,
+    account_presence: Option<ui_roster::Presence>,
     pub(crate) gif_picker: gifs::Picker,
     gif_assets: gifs::MediaCache,
     runtime: Runtime,
@@ -242,6 +249,8 @@ pub(crate) struct App {
     pub(crate) loading_messages: bool,
     pub(crate) sending: bool,
     pub(crate) voice_channel: Option<String>,
+    pub(crate) viewing_voice: bool,
+    voice_channel_name: Option<String>,
     pub(crate) voice_connecting: bool,
     pub(crate) voice_muted: bool,
     pub(crate) voice_deafened: bool,
@@ -276,6 +285,11 @@ impl App {
             preferences,
             settings_page: None,
             settings_error: None,
+            sound_player: sounds::SoundPlayer::default(),
+            voice_sounds: sounds::VoiceSounds::default(),
+            recent_alerts: sounds::RecentAlerts::default(),
+            stream_watchers: HashSet::new(),
+            account_presence: None,
             gif_picker: gifs::Picker::default(),
             gif_assets: gifs::MediaCache::default(),
             runtime: Runtime::new()?,
@@ -334,6 +348,8 @@ impl App {
             loading_messages: false,
             sending: false,
             voice_channel: None,
+            viewing_voice: false,
+            voice_channel_name: None,
             voice_connecting: false,
             voice_muted: true,
             voice_deafened: false,
@@ -471,6 +487,10 @@ impl App {
         self.audio_error = None;
         self.settings_page = None;
         self.settings_error = None;
+        self.sound_player.stop();
+        self.voice_sounds = sounds::VoiceSounds::default();
+        self.recent_alerts = sounds::RecentAlerts::default();
+        self.account_presence = None;
         self.gif_picker = gifs::Picker::default();
         self.gif_assets = gifs::MediaCache::default();
         let previous = std::mem::replace(
@@ -546,8 +566,11 @@ impl App {
     }
 
     pub(crate) fn join_voice(&mut self, channel: String) {
+        if self.voice_channel.as_deref() == Some(&channel) {
+            self.viewing_voice = true;
+            return;
+        }
         if !self.socket_ready
-            || self.voice_channel.as_deref() == Some(&channel)
             || !self
                 .channels
                 .iter()
@@ -562,12 +585,51 @@ impl App {
         self.begin_voice(channel, Some(space));
     }
 
+    pub(crate) fn show_channel_gif(&self, channel: &str) -> bool {
+        self.voice_active
+            && self.voice_space.is_some()
+            && self.voice_channel.as_deref() == Some(channel)
+    }
+
+    pub(crate) fn voice_is_space(&self) -> bool {
+        self.voice_space.is_some()
+    }
+
+    pub(crate) fn voice_title(&self) -> String {
+        let Some(channel) = self.voice_channel.as_deref() else {
+            return String::new();
+        };
+        if self.voice_is_space() {
+            self.channels
+                .iter()
+                .find(|item| item.id == channel)
+                .map(|item| item.name.clone())
+                .or_else(|| self.voice_channel_name.clone())
+                .unwrap_or_else(|| "Голосовой канал".to_owned())
+        } else {
+            self.dm_title(channel)
+        }
+    }
+
+    pub(crate) fn show_text_view(&mut self) {
+        self.viewing_voice = false;
+        if self.watched_video.is_some() {
+            self.watch_video(None);
+        }
+    }
+
     fn begin_voice(&mut self, channel: String, space: Option<String>) {
         let Some(session) = self.session.clone() else {
             return;
         };
         let previous = self.voice_task.take();
+        self.voice_channel_name = self
+            .channels
+            .iter()
+            .find(|item| item.id == channel)
+            .map(|item| item.name.clone());
         self.voice_channel = Some(channel.clone());
+        self.viewing_voice = true;
         let target = if space.is_some() {
             voice_control::Target::Space(channel)
         } else {
@@ -648,6 +710,8 @@ impl App {
         self.voice_revision += 1;
         self.voice_active = false;
         self.voice_channel = None;
+        self.voice_channel_name = None;
+        self.viewing_voice = false;
         self.voice_space = None;
         self.voice_connecting = false;
         self.voice_status = None;
@@ -898,6 +962,7 @@ impl App {
     }
 
     pub(crate) fn stop_screen_share(&mut self) {
+        self.stream_watchers.clear();
         self.share_monitors = None;
         self.pick_window = false;
         if let Some(picker) = self.picker_task.take() {
@@ -951,6 +1016,7 @@ impl App {
             }
             ShareEvent::Active => {}
             ShareEvent::Finished(result) => {
+                self.stream_watchers.clear();
                 self.share_stop = None;
                 self.share_phase = SharePhase::Idle;
                 self.share_status = result.err();
@@ -1030,6 +1096,22 @@ impl App {
             voice_control::Event::Reconnected => self.voice_status = None,
             voice_control::Event::AudioProblem(problem) => self.audio_error = problem,
             voice_control::Event::SpeakersChanged => {}
+            voice_control::Event::StreamWatcher { identity, watching } => {
+                if self.share_phase == SharePhase::Active {
+                    let changed = if watching {
+                        self.stream_watchers.insert(identity)
+                    } else {
+                        self.stream_watchers.remove(&identity)
+                    };
+                    if changed {
+                        self.play_sound(if watching {
+                            sounds::Cue::WatchStart
+                        } else {
+                            sounds::Cue::WatchEnd
+                        });
+                    }
+                }
+            }
             voice_control::Event::Applied {
                 requested,
                 preferences,
@@ -1130,6 +1212,7 @@ impl App {
     }
 
     pub(crate) fn select_space(&mut self, space: String) {
+        self.show_text_view();
         if self.chat_kind == ChatKind::Direct {
             self.switch_channel(None, ChatKind::Channel);
         }
@@ -1178,6 +1261,7 @@ impl App {
     }
 
     pub(crate) fn select_channel(&mut self, channel: String) {
+        self.show_text_view();
         self.select_chat(channel, ChatKind::Channel);
     }
 
@@ -1375,6 +1459,19 @@ impl App {
                     self.upsert_message(message);
                 }
             }
+            socket::Event::Received(message) => {
+                self.realtime_message_sound(
+                    &message.id,
+                    &message.user_id,
+                    false,
+                    &message.content,
+                    message.mention_everyone,
+                    &message.mention_role_ids,
+                );
+                if self.chat_kind == ChatKind::Channel {
+                    self.upsert_message(message);
+                }
+            }
             socket::Event::Deleted {
                 channel_id,
                 message_id,
@@ -1427,6 +1524,13 @@ impl App {
                 self.voice_roster.replace_space(&space, voice);
             }
             socket::Event::Presence { user_id, status } => {
+                if self
+                    .session
+                    .as_ref()
+                    .is_some_and(|session| session.user.id == user_id)
+                {
+                    self.account_presence = Some(status);
+                }
                 if let Some(member) = self.space_details.as_mut().and_then(|details| {
                     details
                         .members
@@ -1470,6 +1574,121 @@ impl App {
                     self.sync_voice();
                 }
             }
+        }
+    }
+
+    fn quiet_alerts(&self) -> bool {
+        self.account_presence.map_or_else(
+            || {
+                self.session
+                    .as_ref()
+                    .and_then(|session| self.current_profile(&session.user).status.as_deref())
+                    == Some("dnd")
+            },
+            |status| status == ui_roster::Presence::Dnd,
+        )
+    }
+
+    pub(crate) fn play_sound(&mut self, cue: sounds::Cue) {
+        let output = self.audio_selection.borrow().output.clone();
+        self.sound_player
+            .configure(output, self.preferences.sound_effects);
+        self.sound_player.cue(cue);
+    }
+
+    pub(crate) fn realtime_message_sound(
+        &mut self,
+        id: &str,
+        author: &str,
+        direct: bool,
+        content: &str,
+        everyone: bool,
+        roles: &[String],
+    ) {
+        let Some(user) = self.session.as_ref().map(|session| &session.user) else {
+            return;
+        };
+        if self.quiet_alerts() || user.id == author {
+            return;
+        }
+        let role = self
+            .space_details
+            .as_ref()
+            .and_then(|details| {
+                details
+                    .members
+                    .iter()
+                    .find(|member| member.user_id == user.id)
+            })
+            .is_some_and(|member| member.has_any_role(roles));
+        if (direct
+            || self.preferences.all_message_sounds
+            || everyone
+            || role
+            || content.contains(&format!("<@{}>", user.id)))
+            && self.recent_alerts.insert(id)
+        {
+            self.play_sound(sounds::Cue::Message);
+        }
+    }
+
+    fn update_audio_cues(&mut self) {
+        let output = self.audio_selection.borrow().output.clone();
+        self.sound_player
+            .configure(output, self.preferences.sound_effects);
+        let ring = match self.dm_call {
+            dm_call::State::Incoming { .. } if !self.quiet_alerts() => {
+                Some(sounds::Cue::IncomingCall)
+            }
+            dm_call::State::Outgoing { .. } => Some(sounds::Cue::OutgoingCall),
+            _ => None,
+        };
+        self.sound_player.ring(ring);
+        let Some(room) = self.media_room.as_ref() else {
+            for cue in self.voice_sounds.update(sounds::VoiceSounds::default()) {
+                self.sound_player.cue(cue);
+            }
+            return;
+        };
+        let ready = room.connection_state() == ConnectionState::Connected;
+        let remotes = room.remote_participants();
+        let participants = remotes
+            .keys()
+            .map(ToString::to_string)
+            .collect::<HashSet<_>>();
+        if ready && self.share_phase == SharePhase::Active {
+            let before = self.stream_watchers.len();
+            self.stream_watchers.retain(|id| participants.contains(id));
+            if before != self.stream_watchers.len() {
+                self.sound_player.cue(sounds::Cue::WatchEnd);
+            }
+        }
+        let mut shares = remotes
+            .values()
+            .filter(|participant| {
+                participant
+                    .track_publications()
+                    .values()
+                    .any(|publication| {
+                        publication.source() == livekit::prelude::TrackSource::Screenshare
+                            && !publication.is_muted()
+                    })
+            })
+            .map(|participant| participant.identity().to_string())
+            .collect::<HashSet<_>>();
+        if self.share_phase == SharePhase::Active {
+            shares.insert(room.local_participant().identity().to_string());
+        }
+        for cue in self.voice_sounds.update(sounds::VoiceSounds {
+            channel: self.voice_channel.clone(),
+            ready,
+            muted: self.voice_applied.muted,
+            deafened: self.voice_applied.deafened,
+            camera: self.camera.is_broadcasting(),
+            participants,
+            shares,
+        }) {
+            self.sound_player.cue(cue);
         }
     }
 
@@ -1591,7 +1810,7 @@ impl App {
                         self.channels = channels;
                         if self.chat_kind == ChatKind::Channel {
                             if let Some(id) = chosen {
-                                self.select_channel(id);
+                                self.select_chat(id, ChatKind::Channel);
                             } else {
                                 self.switch_channel(None, ChatKind::Channel);
                             }
@@ -1697,6 +1916,7 @@ impl eframe::App for App {
             .filter(|_| self.socket_ready && !self.permission_muted);
         self.camera.menu(ctx, self.runtime.handle(), room);
         self.launch_screen_picker(frame);
+        self.update_audio_cues();
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
