@@ -1,4 +1,11 @@
-use std::{borrow::Cow, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
+    time::Duration,
+};
 
 use livekit::{
     prelude::{
@@ -58,6 +65,7 @@ pub(crate) struct Call {
     deafened: bool,
     closed: bool,
     watched_video: Option<VideoTarget>,
+    input_level: Arc<AtomicU16>,
 }
 
 struct Microphone {
@@ -68,13 +76,14 @@ struct Microphone {
 }
 
 impl Microphone {
-    async fn send_frame(&mut self) -> Result<(), String> {
-        let samples = self
+    async fn send_frame(&mut self, volume: u16, level: &AtomicU16) -> Result<(), String> {
+        let mut samples = self
             .frames
             .recv()
             .await
             .ok_or("Захват микрофона завершился.")?
             .map_err(|error| format!("Захват микрофона прервался. {error}"))?;
+        level.store(scale_microphone(&mut samples, volume), Ordering::Relaxed);
         let frame = AudioFrame {
             data: Cow::Owned(samples),
             sample_rate: audio_capture::SAMPLE_RATE,
@@ -86,6 +95,22 @@ impl Microphone {
             .await
             .map_err(|error| format!("LiveKit не принял звук с микрофона. {error}"))
     }
+}
+
+fn scale_microphone(samples: &mut [i16], volume: u16) -> u16 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let gain = f32::from(volume.min(200)) / 100.0;
+    let mut power = 0.0;
+    for sample in samples.iter_mut() {
+        let value = (f32::from(*sample) * gain).clamp(f32::from(i16::MIN), f32::from(i16::MAX));
+        *sample = value.round() as i16;
+        let normalized = value / 32768.0;
+        power += normalized * normalized;
+    }
+    let db = 10.0 * (power / samples.len() as f32).max(0.000001).log10();
+    (((db + 60.0) / 60.0).clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
 impl Drop for Microphone {
@@ -122,6 +147,7 @@ pub(crate) async fn connect(url: &str, token: &str, devices: Selection) -> Resul
         deafened: false,
         closed: false,
         watched_video: None,
+        input_level: Arc::new(AtomicU16::new(0)),
     };
     call.sync_playout();
     Ok(call)
@@ -140,6 +166,9 @@ pub(crate) fn microphone_allowed(room: &Room) -> bool {
 }
 
 impl Call {
+    pub(crate) fn input_level(&self) -> Arc<AtomicU16> {
+        Arc::clone(&self.input_level)
+    }
     pub(crate) fn room(&self) -> Arc<Room> {
         Arc::clone(&self.room)
     }
@@ -237,6 +266,7 @@ impl Call {
 
     pub(crate) fn select_devices(&mut self, devices: Selection) -> Result<(), String> {
         self.devices.input = devices.input;
+        self.devices.input_volume = devices.input_volume;
         if self.devices.output == devices.output && self.playback_problem.is_none() {
             return Ok(());
         }
@@ -275,7 +305,7 @@ impl Call {
             let event = if let Some(microphone) = &mut self.microphone {
                 tokio::select! {
                     event = self.events.recv() => event?,
-                    result = microphone.send_frame() => {
+                    result = microphone.send_frame(self.devices.input_volume, &self.input_level) => {
                         if let Err(error) = result {
                             return Some(CallEvent::MicrophoneFailed(error));
                         }
@@ -444,6 +474,7 @@ impl Call {
     }
 
     fn silence_microphone(&mut self) -> Option<LocalAudioTrack> {
+        self.input_level.store(0, Ordering::Relaxed);
         self.microphone
             .take()
             .map(|microphone| microphone.track.clone())
@@ -541,6 +572,19 @@ impl Call {
         });
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn microphone_gain_scales_and_measures_the_transmitted_samples() {
+    let mut normal = [16000, -16000];
+    let nominal = scale_microphone(&mut normal, 100);
+    assert_eq!(normal, [16000, -16000]);
+    let mut loud = [20000, -20000];
+    assert!(scale_microphone(&mut loud, 200) > nominal);
+    assert_eq!(loud, [i16::MAX, i16::MIN]);
+    assert_eq!(scale_microphone(&mut loud, 0), 0);
+    assert_eq!(loud, [0, 0]);
 }
 
 impl Drop for Call {

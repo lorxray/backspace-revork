@@ -6,6 +6,7 @@ use std::{
 };
 
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
+use futures_util::{StreamExt, stream};
 use image::{
     AnimationDecoder, ImageFormat, ImageReader, Limits, RgbaImage,
     codecs::{gif::GifDecoder, webp::WebPDecoder},
@@ -38,6 +39,18 @@ pub(crate) struct Gif {
     pub(crate) preview_url: String,
 }
 
+pub(crate) const CATEGORIES: [(&str, &str); 9] = [
+    ("Зову в войс", "join us voice chat"),
+    ("Отдых и учёба", "lofi studying"),
+    ("Котики", "funny cats"),
+    ("Аниме", "anime"),
+    ("Реинкарнация безработного", "mushoku tensei"),
+    ("Minecraft", "minecraft hop on"),
+    ("Valorant", "valorant"),
+    ("Скучно", "bored"),
+    ("Радость", "happy"),
+];
+
 #[derive(Clone)]
 pub(crate) enum Destination {
     Chat { kind: ChatKind, channel: String },
@@ -55,11 +68,24 @@ pub(crate) struct Picker {
     pub(crate) busy: bool,
     pub(crate) saving: bool,
     pub(crate) error: Option<String>,
+    pub(crate) link_tab: bool,
+    pub(crate) query_due: Option<Instant>,
+    pub(crate) category_previews: Option<Vec<Option<Gif>>>,
+    pub(crate) loading_categories: bool,
     last_query: String,
     revision: u64,
 }
 
 impl Picker {
+    pub(crate) fn clear_results(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.results.clear();
+        self.next.clear();
+        self.busy = false;
+        self.error = None;
+        self.query_due = None;
+    }
+
     pub(crate) fn apply(&mut self, revision: u64, more: bool, result: Result<Page, ApiError>) {
         if revision != self.revision || self.target.is_none() {
             return;
@@ -96,7 +122,7 @@ struct Vibe {
     topic: Option<String>,
 }
 
-fn safe_https(value: &str) -> Option<Url> {
+pub(crate) fn safe_https(value: &str) -> Option<Url> {
     let value = value.trim();
     if value.is_empty() || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
@@ -147,6 +173,7 @@ impl App {
     pub(crate) fn open_gif_picker(&mut self, destination: Destination) {
         let enabled = self.gif_picker.enabled;
         let revision = self.gif_picker.revision.wrapping_add(1);
+        let voice = matches!(destination, Destination::Voice { .. });
         let link = match &destination {
             Destination::Voice { channel, .. } => self
                 .channels
@@ -161,11 +188,45 @@ impl App {
             link,
             enabled,
             revision,
+            link_tab: !enabled && voice,
+            category_previews: self.gif_picker.category_previews.take(),
+            loading_categories: self.gif_picker.loading_categories,
             ..Default::default()
         };
-        if enabled {
+        if enabled && !voice {
             self.search_gifs(false)
         }
+    }
+
+    pub(crate) fn load_gif_categories(&mut self) {
+        if !self.gif_picker.enabled
+            || self.gif_picker.loading_categories
+            || self.gif_picker.category_previews.is_some()
+        {
+            return;
+        }
+        let Some(session) = self.session.clone() else {
+            return;
+        };
+        self.gif_picker.loading_categories = true;
+        let api = self.api.clone();
+        self.launch(async move {
+            let previews = stream::iter(CATEGORIES.map(|(_, query)| query.to_owned()))
+                .map(|query| {
+                    let api = api.clone();
+                    let session = session.clone();
+                    async move {
+                        api.gif_search(&session, &query, "", 1)
+                            .await
+                            .ok()
+                            .and_then(|page| page.results.into_iter().next())
+                    }
+                })
+                .buffered(3)
+                .collect()
+                .await;
+            Update::GifCategories(previews)
+        });
     }
 
     pub(crate) fn search_gifs(&mut self, more: bool) {
@@ -190,12 +251,13 @@ impl App {
         let revision = self.gif_picker.revision;
         self.gif_picker.busy = true;
         self.gif_picker.error = None;
+        self.gif_picker.query_due = None;
         let api = self.api.clone();
         self.launch(async move {
             Update::GifResults {
                 revision,
                 more,
-                result: api.gif_search(&session, &query, &position).await,
+                result: api.gif_search(&session, &query, &position, 24).await,
             }
         });
     }
@@ -239,12 +301,16 @@ impl App {
                     return;
                 };
                 let original = current.topic.as_deref();
+                let mut saved_url = None;
                 let topic = if let Some(value) = value {
                     let image = safe_https(value);
-                    let Some(topic) = image.and_then(|url| new_vibe(original, url)) else {
+                    let Some((image, topic)) = image
+                        .and_then(|url| new_vibe(original, url.clone()).map(|topic| (url, topic)))
+                    else {
                         self.gif_picker.error = Some("Проверьте HTTPS-ссылку и её длину.".into());
                         return;
                     };
+                    saved_url = Some(image.to_string());
                     Some(topic)
                 } else {
                     let Some(vibe) = original.and_then(parse_vibe) else {
@@ -261,6 +327,7 @@ impl App {
                         space,
                         channel,
                         result,
+                        saved_url,
                     }
                 });
             }

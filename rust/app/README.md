@@ -29,12 +29,13 @@ in the active voice room speaks.
 Voice channels and direct calls start muted. Enable the microphone or
 deactivate playback from the call panel. The voice channel opens a call view
 with participant tiles and media controls. The voice dock reopens that view
-when a text channel is selected. Open **Настройки → Голос**
-to select a Windows input and output while the microphone is muted, adjust the
-Backspace sound effects volume, or play a test cue. The
+when a text channel is selected. The arrows next to the microphone and
+headphones open device controls. Adjust microphone volume and see its input
+level while it is active. **Настройки → Голос** also has Backspace sound
+effects volume and a test cue. The
 call panel shows microphone permission and device errors. The channel sidebar
 shows participants and their uploaded avatars even before you join a voice
-channel.
+channel. The chat icon in the voice channel row opens its text chat.
 
 In a voice channel, select **Демонстрация экрана** to share a monitor or use
 the Windows picker to share a window. System audio is optional when choosing a
@@ -50,9 +51,11 @@ conversation, or return to an existing one. Direct chat uses the same message
 composer and history navigation as text channels. Use the phone button in
 the chat header to call another account on the same server.
 Use **GIF** in the composer to search through a server that has Klipy enabled
-or send an HTTPS GIF URL. Users who can manage a voice channel can add or remove
-its GIF under the channel while connected to it. The image uses the same
-channel topic format as the WebView client.
+or send an HTTPS GIF URL. A voice channel's GIF is visible while connected to
+that channel. Users who can manage it can choose a Klipy category, reuse a
+recent GIF, or paste an HTTPS link in **Задать вайб**. Use the pencil or trash
+button on the card to change or remove it. The image uses the same channel
+topic format as the WebView client.
 
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests

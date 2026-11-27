@@ -189,6 +189,7 @@ fn isolated_server_native_voice_round_trip() {
         |viewer| {
             viewer.socket_ready
                 && viewer.voice_roster.occupants(channel_id) == [user]
+                && viewer.voice_roster.elapsed_seconds(channel_id).is_some()
                 && viewer.voice_roster.status(user).is_muted
                 && viewer.space_details.as_ref().is_some_and(|details| {
                     details.members.iter().any(|member| {

@@ -29,6 +29,7 @@ pub(crate) struct Preferences {
     pub(crate) audio: Selection,
     pub(crate) sound_effects: u16,
     pub(crate) all_message_sounds: bool,
+    pub(crate) recent_voice_gifs: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -42,6 +43,7 @@ impl Default for Preferences {
             audio: Selection::default(),
             sound_effects: 100,
             all_message_sounds: false,
+            recent_voice_gifs: Vec::new(),
         }
     }
 }
@@ -98,6 +100,8 @@ impl Profile {
             .unwrap_or_default();
         preferences.zoom = preferences.zoom.clamp(75, 150);
         preferences.sound_effects = preferences.sound_effects.min(200);
+        preferences.audio.input_volume = preferences.audio.input_volume.min(200);
+        preferences.recent_voice_gifs.truncate(9);
         preferences
     }
 

@@ -50,6 +50,13 @@ fn current_title(app: &App) -> Option<String> {
     }
 }
 
+fn is_voice_chat(app: &App) -> bool {
+    app.chat_kind == ChatKind::Channel
+        && app.channels.iter().any(|channel| {
+            Some(channel.id.as_str()) == app.selected_channel.as_deref() && channel.kind == "voice"
+        })
+}
+
 pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     let title = current_title(app).unwrap_or_else(|| match app.chat_kind {
         ChatKind::Channel => "Сообщения".into(),
@@ -83,6 +90,11 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     if app.selected_channel.is_some() {
                         match app.chat_kind {
+                            ChatKind::Channel if is_voice_chat(app) => {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
+                                crate::ui_navigation::voice_glyph(ui, rect.center());
+                            }
                             ChatKind::Channel => {
                                 ui.label(RichText::new("#").size(20.0).color(TERTIARY));
                             }
@@ -202,6 +214,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     };
     let edit_id = ui.make_persistent_id(("backspace-composer-edit", app.chat_kind, channel));
     let hint = match (app.chat_kind, current_title(app)) {
+        (ChatKind::Channel, Some(name)) if is_voice_chat(app) => format!("Написать в {name}"),
         (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
         (ChatKind::Direct, Some(name)) => format!("Написать @{name}"),
         _ => "Сообщение".into(),
@@ -535,13 +548,17 @@ fn welcome(ui: &mut Ui, app: &App) {
                 ChatKind::Channel => {
                     let (rect, _) = ui.allocate_exact_size(vec2(68.0, 68.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 34.0, ELEVATED);
-                    ui.painter().text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        "#",
-                        FontId::proportional(42.0),
-                        TITLE,
-                    );
+                    if is_voice_chat(app) {
+                        crate::ui_navigation::voice_glyph(ui, rect.center());
+                    } else {
+                        ui.painter().text(
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            "#",
+                            FontId::proportional(42.0),
+                            TITLE,
+                        );
+                    }
                     ui.add_space(16.0);
                     ui.label(
                         RichText::new("Добро пожаловать в канал!")

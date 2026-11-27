@@ -52,6 +52,8 @@ mod ui_login;
 mod ui_navigation;
 mod ui_roster;
 mod ui_settings;
+mod ui_style;
+mod ui_vibe;
 mod ui_voice;
 mod voice;
 mod voice_control;
@@ -79,6 +81,7 @@ enum Update {
     Login(Result<Session, ApiError>),
     RestoredSession(Result<Session, ApiError>),
     GifAvailability(Result<bool, ApiError>),
+    GifCategories(Vec<Option<gifs::Gif>>),
     GifResults {
         revision: u64,
         more: bool,
@@ -88,6 +91,7 @@ enum Update {
         space: String,
         channel: String,
         result: Result<Channel, ApiError>,
+        saved_url: Option<String>,
     },
     Spaces(Result<Vec<Space>, ApiError>),
     Direct(direct::Update),
@@ -256,6 +260,7 @@ pub(crate) struct App {
     pub(crate) voice_deafened: bool,
     pub(crate) voice_status: Option<String>,
     media_room: Option<Arc<Room>>,
+    input_level: Option<Arc<std::sync::atomic::AtomicU16>>,
     camera: camera_ui::CameraUi,
     videos_control: Option<watch::Sender<Option<voice::VideoTarget>>>,
     pub(crate) video_offers: Vec<voice::VideoOffer>,
@@ -355,6 +360,7 @@ impl App {
             voice_deafened: false,
             voice_status: None,
             media_room: None,
+            input_level: None,
             camera: camera_ui::CameraUi::default(),
             videos_control: None,
             video_offers: Vec::new(),
@@ -703,6 +709,7 @@ impl App {
         self.share_phase = SharePhase::Idle;
         self.share_status = None;
         self.media_room = None;
+        self.input_level = None;
         self.videos_control = None;
         self.video_offers.clear();
         self.watched_video = None;
@@ -806,7 +813,7 @@ impl App {
         !self.voice_muted && self.voice_applied.muted
     }
 
-    pub(crate) fn audio_settings(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn audio_settings(&mut self, ui: &mut egui::Ui, scope: ui_audio_devices::Scope) {
         let selection = self.audio_selection.borrow().clone();
         let status = if self.voice_active {
             self.microphone_blocker().or_else(|| {
@@ -826,8 +833,15 @@ impl App {
             can_select: self.voice_muted && self.voice_applied.muted,
             microphone_status: status,
             error: self.audio_error.as_deref(),
+            volume: selection.input_volume,
+            level: self
+                .input_level
+                .as_ref()
+                .filter(|_| !self.voice_muted)
+                .map_or(0, |level| level.load(std::sync::atomic::Ordering::Relaxed)),
+            measuring: self.input_level.is_some() && !self.voice_muted,
         };
-        match ui_audio_devices::show(ui, menu) {
+        match ui_audio_devices::show(ui, menu, scope) {
             Some(ui_audio_devices::Action::Refresh) => self.open_audio_devices(),
             Some(ui_audio_devices::Action::SelectInput(input)) => {
                 self.audio_error = None;
@@ -840,6 +854,12 @@ impl App {
                 self.audio_error = None;
                 self.audio_selection
                     .send_modify(|devices| devices.output = output);
+                self.preferences.audio = self.audio_selection.borrow().clone();
+                self.save_preferences();
+            }
+            Some(ui_audio_devices::Action::InputVolume(volume)) => {
+                self.audio_selection
+                    .send_modify(|devices| devices.input_volume = volume);
                 self.preferences.audio = self.audio_selection.borrow().clone();
                 self.save_preferences();
             }
@@ -1074,7 +1094,7 @@ impl App {
 
     fn apply_voice(&mut self, event: voice_control::Event) {
         match event {
-            voice_control::Event::Connected(room) => {
+            voice_control::Event::Connected { room, input_level } => {
                 if let dm_call::State::Connecting { dm_channel_id } = &self.dm_call
                     && self.voice_space.is_none()
                     && self.voice_channel.as_ref() == Some(dm_channel_id)
@@ -1084,6 +1104,7 @@ impl App {
                     };
                 }
                 self.media_room = Some(room);
+                self.input_level = Some(input_level);
                 self.voice_active = true;
                 self.voice_connecting = false;
                 self.voice_status = None;
@@ -1514,8 +1535,9 @@ impl App {
                 channel,
                 user,
                 action,
+                elapsed,
             } => {
-                self.voice_roster.update(channel, user, action);
+                self.voice_roster.update(channel, user, action, elapsed);
             }
             socket::Event::VoiceStatus { user, status } => {
                 self.voice_roster.set_status(user, status);
@@ -1746,6 +1768,10 @@ impl App {
             Update::GifAvailability(result) => {
                 self.gif_picker.enabled = result.unwrap_or(false);
             }
+            Update::GifCategories(previews) => {
+                self.gif_picker.loading_categories = false;
+                self.gif_picker.category_previews = Some(previews);
+            }
             Update::GifResults {
                 revision,
                 more,
@@ -1755,11 +1781,19 @@ impl App {
                 space,
                 channel,
                 result,
+                saved_url,
             } => {
                 self.gif_picker
                     .complete_vibe(&channel, result.as_ref().err());
                 if let Ok(channel) = result {
                     self.apply_channel_update(&space, channel);
+                    if let Some(url) = saved_url {
+                        let recents = &mut self.preferences.recent_voice_gifs;
+                        recents.retain(|existing| existing != &url);
+                        recents.insert(0, url);
+                        recents.truncate(9);
+                        self.save_preferences();
+                    }
                 }
             }
             Update::Spaces(result) => match result {
@@ -1800,7 +1834,11 @@ impl App {
                         let chosen = self
                             .selected_channel
                             .clone()
-                            .filter(|id| channels.iter().any(|c| &c.id == id && c.kind == "text"))
+                            .filter(|id| {
+                                channels.iter().any(|c| {
+                                    &c.id == id && matches!(c.kind.as_str(), "text" | "voice")
+                                })
+                            })
                             .or_else(|| {
                                 channels
                                     .iter()

@@ -143,15 +143,17 @@ impl Api {
         session: &Session,
         query: &str,
         position: &str,
+        limit: u16,
     ) -> Result<crate::gifs::Page, ApiError> {
         let route = if query.is_empty() {
             "trending"
         } else {
             "search"
         };
+        let limit = limit.to_string();
         read_json(
             self.authorized(session, Method::GET, ["api", "gif", route])?
-                .query(&[("q", query), ("pos", position), ("limit", "24")]),
+                .query(&[("q", query), ("pos", position), ("limit", limit.as_str())]),
         )
         .await
     }

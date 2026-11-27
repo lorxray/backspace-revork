@@ -57,6 +57,7 @@ pub(crate) enum Event {
         channel: String,
         user: String,
         action: voice_roster::Action,
+        elapsed: Option<u64>,
     },
     VoiceStatus {
         user: String,
@@ -154,6 +155,7 @@ enum Frame {
         channel_id: String,
         user_id: String,
         action: voice_roster::Action,
+        channel_elapsed_seconds: Option<u64>,
     },
     #[serde(rename_all = "camelCase")]
     VoiceStatusUpdate {
@@ -394,10 +396,12 @@ where
                     channel_id,
                     user_id,
                     action,
+                    channel_elapsed_seconds,
                 }) if ready => Event::VoiceOccupant {
                     channel: channel_id,
                     user: user_id,
                     action,
+                    elapsed: channel_elapsed_seconds,
                 },
                 Ok(Frame::VoiceStatusUpdate { user_id, status }) if ready => Event::VoiceStatus {
                     user: user_id,

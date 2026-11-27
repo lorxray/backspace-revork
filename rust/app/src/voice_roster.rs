@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, time::Instant};
 
 use serde::Deserialize;
 
@@ -7,6 +7,7 @@ use serde::Deserialize;
 pub(crate) struct Snapshot {
     pub(crate) voice_states: HashMap<String, Vec<String>>,
     pub(crate) voice_user_states: HashMap<String, Status>,
+    pub(crate) voice_channel_elapsed_seconds: HashMap<String, u64>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +43,7 @@ pub(crate) struct VoiceRoster {
     channels: HashMap<String, Vec<String>>,
     statuses: HashMap<String, Status>,
     channel_spaces: HashMap<String, String>,
+    elapsed: HashMap<String, (u64, Instant)>,
 }
 
 impl VoiceRoster {
@@ -50,6 +52,7 @@ impl VoiceRoster {
             channels: snapshot.voice_states,
             statuses: snapshot.voice_user_states,
             channel_spaces: HashMap::new(),
+            elapsed: observations(snapshot.voice_channel_elapsed_seconds),
         };
         for space in spaces {
             self.remember_space(&space.id, space.channels.iter().map(|channel| &channel.id));
@@ -75,14 +78,28 @@ impl VoiceRoster {
         });
         self.remember_space(space, snapshot.voice_states.keys());
         self.channels.extend(snapshot.voice_states);
+        self.elapsed
+            .retain(|channel, _| self.channels.contains_key(channel));
+        self.elapsed
+            .extend(observations(snapshot.voice_channel_elapsed_seconds));
         self.statuses.extend(snapshot.voice_user_states);
         self.statuses
             .retain(|user, _| self.channels.values().any(|users| users.contains(user)));
     }
 
-    pub(crate) fn update(&mut self, channel: String, user: String, action: Action) {
+    pub(crate) fn update(
+        &mut self,
+        channel: String,
+        user: String,
+        action: Action,
+        elapsed: Option<u64>,
+    ) {
         match action {
             Action::Join => {
+                if let Some(seconds) = elapsed {
+                    self.elapsed
+                        .insert(channel.clone(), (seconds, Instant::now()));
+                }
                 let users = self.channels.entry(channel).or_default();
                 if !users.contains(&user) {
                     users.push(user);
@@ -93,6 +110,7 @@ impl VoiceRoster {
                     users.retain(|item| item != &user);
                     if users.is_empty() {
                         self.channels.remove(&channel);
+                        self.elapsed.remove(&channel);
                     }
                 }
                 if !self.channels.values().any(|users| users.contains(&user)) {
@@ -113,4 +131,17 @@ impl VoiceRoster {
     pub(crate) fn status(&self, user: &str) -> Status {
         self.statuses.get(user).copied().unwrap_or_default()
     }
+
+    pub(crate) fn elapsed_seconds(&self, channel: &str) -> Option<u64> {
+        let &(seconds, since) = self.elapsed.get(channel)?;
+        Some(seconds.saturating_add(since.elapsed().as_secs()))
+    }
+}
+
+fn observations(elapsed: HashMap<String, u64>) -> HashMap<String, (u64, Instant)> {
+    let now = Instant::now();
+    elapsed
+        .into_iter()
+        .map(|(channel, seconds)| (channel, (seconds, now)))
+        .collect()
 }

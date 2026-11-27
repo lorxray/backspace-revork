@@ -479,4 +479,27 @@ fn verify_voice_channel_gif(owner: &mut App, peer: &mut App) {
             },
         );
     }
+    assert_eq!(
+        owner
+            .preferences
+            .recent_voice_gifs
+            .first()
+            .map(String::as_str),
+        Some(gif)
+    );
+
+    let previous_channel = owner.selected_channel.clone().unwrap();
+    let previous_draft = owner.draft.clone();
+    owner.select_channel(channel.clone());
+    wait_for(
+        owner,
+        &mut events,
+        "open the voice channel's text chat",
+        |app, _| {
+            assert!(app.status.is_none(), "{:?}", app.status);
+            app.selected_channel.as_deref() == Some(&channel) && !app.loading_messages
+        },
+    );
+    owner.select_channel(previous_channel);
+    assert_eq!(owner.draft, previous_draft);
 }

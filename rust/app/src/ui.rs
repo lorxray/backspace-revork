@@ -305,6 +305,62 @@ fn voice_gif_is_visible_only_after_joining_its_voice_channel() {
     assert!(!app.show_channel_gif("voice-room"));
 }
 
+#[cfg(test)]
+#[test]
+fn voice_settings_and_vibe_dialogs_fit_the_client_at_larger_zoom() {
+    use egui::{Id, RawInput};
+
+    for (width, height, zoom) in [
+        (640.0, 420.0, 1.5),
+        (960.0, 600.0, 1.25),
+        (1200.0, 800.0, 1.0),
+    ] {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx).unwrap();
+        ctx.set_zoom_factor(zoom);
+        app.gif_picker.enabled = true;
+        app.gif_picker.category_previews = Some(Vec::new());
+        app.preferences.recent_voice_gifs = vec!["https://static.klipy.com/test.gif".into(); 9];
+
+        for (settings, link_tab) in [(true, false), (false, false), (false, true)] {
+            app.settings_page = settings.then_some(crate::ui_settings::Page::Voice);
+            app.gif_picker.link_tab = link_tab;
+            app.gif_picker.link = "https://static.klipy.com/test.gif".into();
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    RawInput {
+                        screen_rect: Some(Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            vec2(width / zoom, height / zoom),
+                        )),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        if settings {
+                            crate::ui_settings::render(ctx, &mut app);
+                        } else {
+                            crate::ui_vibe::render(ctx, &mut app);
+                        }
+                    },
+                );
+            }
+            let id = Id::new(if settings {
+                "native-user-settings"
+            } else {
+                "voice-vibe"
+            });
+            let panel = ctx
+                .memory(|memory| memory.area_rect(id))
+                .expect("the modal is laid out");
+            let screen = ctx.content_rect().expand(1.0);
+            assert!(
+                screen.contains_rect(panel),
+                "{panel:?} overflows {screen:?} at {zoom}, settings={settings}, link={link_tab}"
+            );
+        }
+    }
+}
+
 pub(crate) fn display_name(user: &User) -> &str {
     user.display_name
         .as_deref()

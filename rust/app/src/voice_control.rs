@@ -25,7 +25,10 @@ impl Default for Preferences {
 }
 
 pub(crate) enum Event {
-    Connected(Arc<Room>),
+    Connected {
+        room: Arc<Room>,
+        input_level: Arc<std::sync::atomic::AtomicU16>,
+    },
     Reconnecting,
     Reconnected,
     Applied {
@@ -110,7 +113,11 @@ pub(crate) async fn run<F, Response>(
         }
     };
     let mut applied = Preferences::default();
-    if !notify(Event::Connected(call.room())).await
+    if !notify(Event::Connected {
+        room: call.room(),
+        input_level: call.input_level(),
+    })
+    .await
         || !notify(Event::Videos {
             offers: call.video_offers(),
             current: None,

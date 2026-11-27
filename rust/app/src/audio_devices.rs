@@ -16,10 +16,22 @@ pub(crate) struct AudioDevices {
     pub(crate) default_output: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub(crate) struct Selection {
     pub(crate) input: Option<String>,
     pub(crate) output: Option<String>,
+    pub(crate) input_volume: u16,
+}
+
+impl Default for Selection {
+    fn default() -> Self {
+        Self {
+            input: None,
+            output: None,
+            input_volume: 100,
+        }
+    }
 }
 
 pub(crate) fn enumerate() -> Result<AudioDevices, String> {
