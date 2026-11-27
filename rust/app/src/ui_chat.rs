@@ -116,8 +116,9 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                     app.start_dm_call();
                 }
                 if show_members {
-                    if members_button(ui, app.members_open) {
-                        app.members_open = !app.members_open;
+                    if members_button(ui, app.preferences.members) {
+                        app.preferences.members = !app.preferences.members;
+                        app.save_preferences();
                     }
                     let (divider, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
                     ui.painter().rect_filled(divider, 0, BORDER);
@@ -208,6 +209,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     let show_send = app.sending || !app.draft.trim().is_empty();
     let submit_by_key = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
     let mut submit_by_click = false;
+    let mut open_gif = false;
     Frame::NONE
         .outer_margin(Margin {
             left: 12,
@@ -234,7 +236,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let send_width = if show_send { 38.0 } else { 0.0 };
-                let input_width = (ui.available_width() - send_width).max(24.0);
+                let input_width = (ui.available_width() - send_width - 41.0).max(24.0);
                 let input_limit = (ui.ctx().content_rect().height() * 0.5).max(34.0);
                 ui.scope(|ui| {
                     ui.set_width(input_width);
@@ -262,12 +264,21 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                             .on_hover_text("Enter — отправить, Shift+Enter — новая строка");
                         });
                 });
+                open_gif = ui
+                    .add_enabled(!app.sending, Button::new("GIF").min_size(vec2(36.0, 30.0)))
+                    .on_hover_text("Найти и отправить GIF")
+                    .clicked();
                 if show_send {
                     submit_by_click = send_button(ui, !app.sending);
                 }
             });
         });
-    if !app.sending && !app.draft.trim().is_empty() && (submit_by_click || submit_by_key) {
+    if open_gif {
+        app.open_gif_picker(crate::gifs::Destination::Chat {
+            kind: app.chat_kind,
+            channel: channel.to_owned(),
+        });
+    } else if !app.sending && !app.draft.trim().is_empty() && (submit_by_click || submit_by_key) {
         app.send_message();
         ui.memory_mut(|memory| memory.request_focus(edit_id));
     }
@@ -384,7 +395,7 @@ pub(crate) fn history(ui: &mut Ui, app: &mut App) {
                             || message.created_at.saturating_sub(earlier.created_at) >= GROUP_GAP_MS
                     });
                 if group_start {
-                    ui.add_space(17.0);
+                    ui.add_space(if app.preferences.compact { 9.0 } else { 14.0 });
                 }
                 message_row(ui, app, message, time.as_ref(), today, group_start);
                 previous = Some((message, date));
@@ -412,22 +423,42 @@ fn message_row(
     let author = message.user.as_ref().or(own_account);
     let author_name = author.map_or("Участник", display_name);
     let message_body = crate::message_text(&message.content);
+    let gif_attachments = || {
+        let origin = app.session.as_ref().map(|session| &session.origin);
+        message.attachments.iter().filter_map(move |attachment| {
+            if attachment
+                .mimetype
+                .as_deref()
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("image/gif"))
+            {
+                crate::ui_assets::upload_url(origin?, attachment.filename.as_deref()?)
+            } else {
+                None
+            }
+        })
+    };
+    let compact = app.preferences.compact || ui.ctx().content_rect().width() < 820.0;
+    let inset = if compact { 12 } else { ROW_INSET };
+    let avatar_size = if compact { 32.0 } else { 40.0 };
     let mut row = Frame::NONE
-        .inner_margin(Margin::symmetric(ROW_INSET, 3))
+        .inner_margin(Margin::symmetric(inset, if compact { 2 } else { 3 }))
         .begin(ui);
     let hovered_time = row
         .content_ui
         .horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.spacing_mut().item_spacing.x = if compact { 10.0 } else { 16.0 };
             let time_slot = if group_start {
                 if let Some(author) = author {
-                    user_avatar(ui, app, author, 40.0);
+                    user_avatar(ui, app, author, avatar_size);
                 } else {
-                    fallback_avatar(ui, author_name, 40.0);
+                    fallback_avatar(ui, author_name, avatar_size);
                 }
                 None
             } else {
-                Some(ui.allocate_exact_size(vec2(40.0, 21.0), Sense::hover()).0)
+                Some(
+                    ui.allocate_exact_size(vec2(avatar_size, 21.0), Sense::hover())
+                        .0,
+                )
             };
             ui.vertical(|ui| {
                 ui.take_available_width();
@@ -445,15 +476,22 @@ fn message_row(
                         }
                     });
                 }
-                ui.add(
-                    Label::new(
-                        RichText::new(message_body.as_ref())
-                            .size(15.0)
-                            .color(MESSAGE),
-                    )
-                    .wrap()
-                    .selectable(true),
-                );
+                if !crate::ui_gifs::chat_image(ui, app, &message.content)
+                    && (message_body != "Вложение" || gif_attachments().next().is_none())
+                {
+                    ui.add(
+                        Label::new(
+                            RichText::new(message_body.as_ref())
+                                .size(15.0)
+                                .color(MESSAGE),
+                        )
+                        .wrap()
+                        .selectable(true),
+                    );
+                }
+                for url in gif_attachments() {
+                    crate::ui_gifs::chat_picture(ui, app, &url);
+                }
             });
             time_slot
         })
@@ -461,7 +499,7 @@ fn message_row(
     let hover_rect = row
         .content_ui
         .min_rect()
-        .expand2(vec2(f32::from(ROW_INSET), 3.0));
+        .expand2(vec2(f32::from(inset), 3.0));
     if ui.rect_contains_pointer(hover_rect) {
         row.frame.fill = Color32::from_rgb(25, 25, 32);
         if let (Some(rect), Some(time)) = (hovered_time, time) {

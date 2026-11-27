@@ -1,4 +1,4 @@
-use eframe::egui::{self, Button, ComboBox, Context, Id, RichText, Ui};
+use eframe::egui::{Button, ComboBox, RichText, Ui};
 
 use crate::{
     audio_devices::AudioDevice,
@@ -27,78 +27,56 @@ pub(crate) enum Action {
 const SYSTEM_DEFAULT: &str = "По умолчанию в Windows";
 const MISSING_DEVICE: &str = "Устройство недоступно";
 
-pub(crate) fn show(ctx: &Context, open: &mut bool, state: State<'_>) -> Option<Action> {
-    if !*open {
-        return None;
+pub(crate) fn show(ui: &mut Ui, state: State<'_>) -> Option<Action> {
+    let enabled = state.can_select && !state.loading;
+    let input = device_selector(
+        ui,
+        "Микрофон",
+        state.inputs,
+        state.input,
+        state.default_input,
+        enabled,
+    );
+    if let Some(status) = state.microphone_status {
+        ui.label(RichText::new(status).color(SECONDARY));
+    } else if !state.loading && state.error.is_none() && state.inputs.is_empty() {
+        ui.label(RichText::new("Windows не обнаружила микрофоны.").color(SECONDARY));
     }
 
-    let response = egui::Modal::new(Id::new("audio-device-settings")).show(ctx, |ui| {
-        let width = (ctx.content_rect().width() - 48.0).clamp(220.0, 390.0);
-        ui.set_width(width);
-        ui.heading("Настройки звука");
-        ui.add_space(6.0);
-
-        let enabled = state.can_select && !state.loading;
-        let input = device_selector(
-            ui,
-            "Микрофон",
-            state.inputs,
-            state.input,
-            state.default_input,
-            enabled,
-        );
-        if let Some(status) = state.microphone_status {
-            ui.label(RichText::new(status).color(SECONDARY));
-        } else if !state.loading && state.error.is_none() && state.inputs.is_empty() {
-            ui.label(RichText::new("Windows не обнаружила микрофоны.").color(SECONDARY));
-        }
-
-        ui.add_space(4.0);
-        let output = device_selector(
-            ui,
-            "Устройство вывода",
-            state.outputs,
-            state.output,
-            state.default_output,
-            enabled,
-        );
-        if !state.loading && state.error.is_none() && state.outputs.is_empty() {
-            ui.label(RichText::new("Windows не обнаружила устройства вывода.").color(SECONDARY));
-        }
-
-        if let Some(error) = state.error {
-            ui.label(RichText::new(error).color(DANGER));
-        }
-
-        ui.add_space(8.0);
-        let refresh = ui
-            .horizontal(|ui| {
-                let clicked = ui
-                    .add_enabled(!state.loading, Button::new("Обновить устройства"))
-                    .clicked();
-                if state.loading {
-                    ui.spinner();
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Готово").clicked() {
-                        ui.close();
-                    }
-                });
-                clicked
-            })
-            .inner;
-
-        input
-            .map(Action::SelectInput)
-            .or(output.map(Action::SelectOutput))
-            .or(refresh.then_some(Action::Refresh))
-    });
-
-    if response.should_close() {
-        *open = false;
-        return None;
+    ui.add_space(4.0);
+    let output = device_selector(
+        ui,
+        "Устройство вывода",
+        state.outputs,
+        state.output,
+        state.default_output,
+        enabled,
+    );
+    if !state.loading && state.error.is_none() && state.outputs.is_empty() {
+        ui.label(RichText::new("Windows не обнаружила устройства вывода.").color(SECONDARY));
     }
-    response.inner
+
+    if let Some(error) = state.error {
+        ui.label(RichText::new(error).color(DANGER));
+    }
+
+    ui.add_space(8.0);
+    let refresh = ui
+        .horizontal(|ui| {
+            let clicked = ui
+                .add_enabled(!state.loading, Button::new("Обновить устройства"))
+                .clicked();
+            if state.loading {
+                ui.spinner();
+            }
+            clicked
+        })
+        .inner;
+
+    input
+        .map(Action::SelectInput)
+        .or(output.map(Action::SelectOutput))
+        .or(refresh.then_some(Action::Refresh))
 }
 
 fn device_selector(

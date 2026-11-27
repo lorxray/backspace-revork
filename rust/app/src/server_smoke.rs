@@ -242,6 +242,40 @@ fn isolated_server_native_chat_round_trip() {
         },
     );
     assert_eq!(app.draft, edited_draft);
+
+    let gif = "https://static.klipy.com/native-fixture.gif";
+    app.open_gif_picker(crate::gifs::Destination::Chat {
+        kind: ChatKind::Channel,
+        channel: channel.clone(),
+    });
+    app.use_gif(Some(gif));
+    wait_for(
+        &mut app,
+        &mut socket_messages,
+        "send GIF without changing the draft",
+        |app, _| !app.sending && app.messages.iter().any(|message| message.content == gif),
+    );
+    assert_eq!(app.draft, edited_draft);
+
+    let profile = tempfile::tempdir().expect("isolated native profile");
+    app.profile = crate::profile::Profile::fixture(profile.path());
+    app.profile
+        .save_session(&session)
+        .expect("save the authenticated session with DPAPI");
+    app.clear_active_session();
+    let mut restored = App::new(&egui::Context::default()).expect("native app restarts");
+    restored.profile = crate::profile::Profile::fixture(profile.path());
+    restored.restore_saved_session();
+    wait_for(
+        &mut restored,
+        &mut HashSet::new(),
+        "restore saved session after restart",
+        |app, _| app.socket_ready,
+    );
+    assert_eq!(restored.session.as_ref().unwrap().user.id, session.user.id);
+    restored.logout();
+    assert!(restored.profile.session().unwrap().is_none());
+
     app.logout();
     assert!(app.session.is_none());
     assert!(app.messages.is_empty());
@@ -285,6 +319,7 @@ fn isolated_server_native_dm_navigation() {
     wait_for(&mut peer, &mut peer_events, "peer connects", |app, _| {
         app.socket_ready
     });
+    verify_voice_channel_gif(&mut first, &mut peer);
     peer.show_direct();
 
     first.show_direct();
@@ -386,4 +421,62 @@ fn isolated_server_native_dm_navigation() {
     assert_eq!(first.draft, "Черновик в диалоге");
     first.logout();
     assert!(first.direct.channels.is_empty());
+}
+
+fn verify_voice_channel_gif(owner: &mut App, peer: &mut App) {
+    let channel = required_env("BACKSPACE_NATIVE_TEST_VOICE_CHANNEL");
+    let mut events = HashSet::new();
+    wait_for(
+        owner,
+        &mut events,
+        "permission to manage the voice channel",
+        |app, _| app.can_manage_vibe(&channel),
+    );
+    wait_for(
+        peer,
+        &mut events,
+        "the peer sees the voice channel",
+        |app, _| app.space_details.is_some() && app.channels.iter().any(|item| item.id == channel),
+    );
+    assert!(!peer.can_manage_vibe(&channel));
+    let original_topic = owner
+        .channels
+        .iter()
+        .find(|item| item.id == channel)
+        .and_then(|item| item.topic.clone());
+    let space = owner.selected_space.clone().unwrap();
+    let gif = "https://static.klipy.com/native-vibe.gif";
+    for link in [Some(gif), None] {
+        owner.open_gif_picker(crate::gifs::Destination::Voice {
+            space: space.clone(),
+            channel: channel.clone(),
+        });
+        owner.use_gif(link);
+        wait_for(
+            owner,
+            &mut events,
+            "save the voice channel GIF",
+            |app, _| {
+                assert!(app.gif_picker.error.is_none(), "{:?}", app.gif_picker.error);
+                app.gif_picker.target.is_none()
+            },
+        );
+        wait_for(
+            peer,
+            &mut events,
+            "receive voice channel GIF updates via WebSocket",
+            |app, _| {
+                app.channels
+                    .iter()
+                    .find(|item| item.id == channel)
+                    .is_some_and(|item| {
+                        let current = item.topic.as_deref().and_then(crate::gifs::vibe_url);
+                        match link {
+                            Some(url) => current.is_some_and(|value| value.as_str() == url),
+                            None => current.is_none() && item.topic == original_topic,
+                        }
+                    })
+            },
+        );
+    }
 }

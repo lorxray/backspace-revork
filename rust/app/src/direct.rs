@@ -72,6 +72,8 @@ pub(crate) struct DirectMessage {
     pub(crate) user_id: String,
     pub(crate) user: Option<User>,
     pub(crate) created_at: i64,
+    #[serde(default)]
+    attachments: Vec<crate::api::Attachment>,
     content: Option<String>,
     #[serde(default, rename = "type")]
     kind: DirectMessageKind,
@@ -111,6 +113,7 @@ impl From<DirectMessage> for ChatMessage {
             user_id: message.user_id,
             user: message.user,
             created_at: message.created_at,
+            attachments: message.attachments,
         }
     }
 }

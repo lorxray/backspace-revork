@@ -14,7 +14,7 @@ use tokio_tungstenite::{
 };
 use url::Url;
 
-use crate::api::{ChatMessage, Session, User};
+use crate::api::{Channel, ChatMessage, Session, User};
 use crate::direct::DirectEvent;
 use crate::dm_call;
 use crate::ui_roster::{Member, Presence};
@@ -40,6 +40,10 @@ pub(crate) enum Event {
         status: Presence,
     },
     UserUpdated(User),
+    ChannelUpdated {
+        space: String,
+        channel: Channel,
+    },
     MemberChanged {
         space: String,
         member: Member,
@@ -124,6 +128,11 @@ enum Frame {
     },
     UserUpdated {
         user: User,
+    },
+    #[serde(rename_all = "camelCase")]
+    ChannelUpdated {
+        space_id: String,
+        channel: Channel,
     },
     #[serde(
         rename = "member_joined",
@@ -371,6 +380,10 @@ where
                     Event::Presence { user_id, status }
                 }
                 Ok(Frame::UserUpdated { user }) if ready => Event::UserUpdated(user),
+                Ok(Frame::ChannelUpdated { space_id, channel }) if ready => Event::ChannelUpdated {
+                    space: space_id,
+                    channel,
+                },
                 Ok(Frame::MemberChanged { space_id, member }) if ready => Event::MemberChanged {
                     space: space_id,
                     member,

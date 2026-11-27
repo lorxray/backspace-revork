@@ -34,7 +34,7 @@ pub enum ApiError {
     Rejected { status: u16, code: String },
 }
 
-// Authentication tokens stay in the active session and are never formatted for logs.
+// Authentication tokens are never formatted for logs.
 #[derive(Clone)]
 pub struct Session {
     pub origin: Url,
@@ -76,6 +76,8 @@ pub struct Channel {
     #[serde(rename = "type")]
     pub kind: String,
     pub category_id: Option<String>,
+    pub topic: Option<String>,
+    pub my_permissions: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -88,6 +90,14 @@ pub struct ChatMessage {
     pub user_id: String,
     pub user: Option<User>,
     pub created_at: i64,
+    #[serde(default)]
+    pub(crate) attachments: Vec<Attachment>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct Attachment {
+    pub(crate) filename: Option<String>,
+    pub(crate) mimetype: Option<String>,
 }
 
 fn nullable_content<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -118,6 +128,52 @@ struct ErrorResponse {
 }
 
 impl Api {
+    pub(crate) async fn media_bytes(&self, url: Url) -> Result<Vec<u8>, ApiError> {
+        let response = checked_response(self.requests.get(url)).await?;
+        limited_body(response, 16 * 1024 * 1024).await
+    }
+
+    pub(crate) async fn gif_search(
+        &self,
+        session: &Session,
+        query: &str,
+        position: &str,
+    ) -> Result<crate::gifs::Page, ApiError> {
+        let route = if query.is_empty() {
+            "trending"
+        } else {
+            "search"
+        };
+        read_json(
+            self.authorized(session, Method::GET, ["api", "gif", route])?
+                .query(&[("q", query), ("pos", position), ("limit", "24")]),
+        )
+        .await
+    }
+
+    pub(crate) async fn gif_enabled(&self, session: &Session) -> Result<bool, ApiError> {
+        #[derive(Deserialize)]
+        struct Availability {
+            enabled: bool,
+        }
+        let availability: Availability =
+            read_json(self.authorized(session, Method::GET, ["api", "gif", "enabled"])?).await?;
+        Ok(availability.enabled)
+    }
+
+    pub(crate) async fn update_topic(
+        &self,
+        session: &Session,
+        channel: &str,
+        topic: Option<&str>,
+    ) -> Result<Channel, ApiError> {
+        read_json(
+            self.authorized(session, Method::PATCH, ["api", "channels", channel])?
+                .json(&json!({ "topic": topic })),
+        )
+        .await
+    }
+
     pub(crate) async fn profile_image(&self, url: Url) -> Result<Vec<u8>, ApiError> {
         let response = checked_response(self.requests.get(url)).await?;
         limited_body(response, 4 * 1024 * 1024).await
@@ -187,6 +243,27 @@ impl Api {
 
     pub async fn spaces(&self, session: &Session) -> Result<Vec<Space>, ApiError> {
         read_json(self.authorized(session, Method::GET, ["api", "spaces"])?).await
+    }
+
+    pub(crate) async fn restore_session(
+        &self,
+        saved: crate::profile::SavedSession,
+    ) -> Result<Session, ApiError> {
+        let origin = normalize_address(&saved.origin)?;
+        if origin.as_str() != saved.origin || saved.token.is_empty() {
+            return Err(ApiError::InvalidAddress);
+        }
+        let user = read_json(
+            self.requests
+                .get(endpoint(&origin, ["api", "users", "@me"])?)
+                .bearer_auth(&saved.token),
+        )
+        .await?;
+        Ok(Session {
+            origin,
+            user,
+            token: saved.token.clone(),
+        })
     }
 
     pub async fn channels(

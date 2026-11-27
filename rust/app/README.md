@@ -12,17 +12,22 @@ cargo build --locked --release
 The executable is in `rust/app/target/release/backspace-native.exe`. Sign in
 with an existing Backspace account. The client opens text channels and supports
 message history and live messages. Enter sends and Shift+Enter inserts a line
-break. The application remembers the last server address under
-`%LOCALAPPDATA%\BackspaceNative`.
+break. The application remembers the last server and local settings under
+`%LOCALAPPDATA%\BackspaceNative`. Windows DPAPI protects the saved session.
+Use **Настройки → Моя учётная запись** to turn off saved sign-in or sign out.
 
 The desktop layout follows Backspace's WebView client. Use the left rail to
 switch spaces or open direct messages. The channel sidebar shows categories
 and the header button toggles the member roster. Click a member for their
 profile or to start a direct chat. The native app bundles the same Inter
 typeface used by the Russian web UI.
+Under **Внешний вид**, select a zoom level from 75% to 150%, compact spacing,
+member visibility, or GIF playback. Ctrl+Plus, Ctrl+Minus, and Ctrl+0 adjust
+zoom. The channel list uses a green ring around the avatar when a participant
+in the active voice room speaks.
 
 Voice channels and direct calls start muted. Enable the microphone or
-deactivate playback from the call panel. Open **Настройки → Настройки звука**
+deactivate playback from the call panel. Open **Настройки → Голос**
 to select a Windows input and output while the microphone is muted. The
 call panel shows microphone permission and device errors. The channel sidebar
 shows participants and their uploaded avatars even before you join a voice
@@ -41,6 +46,10 @@ Open **Личные сообщения** to find an account on the current serve
 conversation, or return to an existing one. Direct chat uses the same message
 composer and history navigation as text channels. Use the phone button in
 the chat header to call another account on the same server.
+Use **GIF** in the composer to search through a server that has Klipy enabled
+or send an HTTPS GIF URL. Users who can manage a voice channel can add or remove
+its GIF under the channel. The image uses the same channel topic format as the
+WebView client.
 
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests

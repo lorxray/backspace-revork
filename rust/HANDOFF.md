@@ -34,3 +34,13 @@ input device during the call, and hangup on both clients.
 The channel sidebar uses Backspace's initial voice snapshot and live updates.
 An integration test sees a participant and their uploaded avatar before joining
 voice, then sees their deafen and leave updates.
+
+The native client shows a speaking ring around participants in its current
+call. User settings contain account, appearance, and audio pages. The zoom and
+audio device choices are stored locally, and the session token is encrypted by
+Windows DPAPI and validated against the stored server on restart.
+
+The GIF picker uses the server's existing Klipy endpoints and accepts a link
+when search is unavailable. GIFs and voice-channel artwork share the native
+image cache. Voice-channel editing keeps the WebView topic format and restores
+the original topic when the image is removed.

@@ -167,18 +167,18 @@ try {
     method: 'POST',
     body: { username: peerUsername, password: peerPassword, displayName: 'Тестовый участник' },
   });
+  assert.ok(voiceChannel, 'fixture contains a voice channel');
+  const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
+    method: 'POST', token,
+  });
+  await request(origin, '/api/spaces/' + spaceId + '/join', {
+    method: 'POST', token: peer.token, body: { inviteCode },
+  });
   const mediaEnvironment = {};
   if (mediaUrl) {
-    assert.ok(voiceChannel, 'fixture contains a voice channel');
     await copyFile(path.join(root, 'rust/app/assets/logo-mark.png'), path.join(uploads, 'fixture-avatar.png'));
     await request(origin, '/api/users/@me', {
       method: 'PATCH', token, body: { avatar: '/api/uploads/fixture-avatar.png' },
-    });
-    const { inviteCode } = await request(origin, '/api/spaces/' + spaceId + '/invite', {
-      method: 'POST', token,
-    });
-    await request(origin, '/api/spaces/' + spaceId + '/join', {
-      method: 'POST', token: peer.token, body: { inviteCode },
     });
     // Each WebRTC scenario gets its own room, so transport teardown from the
     // previous scenario cannot disconnect the next participant with that identity.
@@ -217,7 +217,7 @@ try {
       BACKSPACE_NATIVE_TEST_PASSWORD: password,
       BACKSPACE_NATIVE_TEST_SPACE: spaceId,
       BACKSPACE_NATIVE_TEST_CHANNEL: channel.id,
-      BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: mediaUrl ? voiceChannel.id : '',
+      BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: voiceChannel.id,
       BACKSPACE_NATIVE_TEST_PEER_USERNAME: peerUsername,
       BACKSPACE_NATIVE_TEST_PEER_PASSWORD: peerPassword,
       ...mediaEnvironment,

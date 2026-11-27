@@ -16,7 +16,7 @@ pub(crate) struct AudioDevices {
     pub(crate) default_output: Option<String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Selection {
     pub(crate) input: Option<String>,
     pub(crate) output: Option<String>,

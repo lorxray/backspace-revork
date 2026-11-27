@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::{
     App,
-    api::{Api, ApiError, Session, User, read_json},
+    api::{Api, ApiError, Channel, Session, User, read_json},
 };
 
 pub(crate) const WIDTH: f32 = 240.0;
@@ -28,6 +28,8 @@ pub(crate) struct SpaceDetails {
     pub(crate) categories: Vec<ChannelCategory>,
     #[serde(default)]
     pub(crate) members: Vec<Member>,
+    #[serde(default)]
+    pub(crate) channels: Vec<Channel>,
 }
 
 #[derive(Deserialize)]

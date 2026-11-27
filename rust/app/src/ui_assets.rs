@@ -88,7 +88,7 @@ impl ProfileImages {
     }
 }
 
-fn upload_url(origin: &Url, reference: &str) -> Option<Url> {
+pub(crate) fn upload_url(origin: &Url, reference: &str) -> Option<Url> {
     const UPLOADS: &str = "/api/uploads/";
     let reference = reference.trim();
     let url = if !reference.is_empty()

@@ -4,8 +4,6 @@ use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
     future::Future,
-    io::Write,
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -32,8 +30,10 @@ mod direct;
 mod dm_call;
 #[cfg(test)]
 mod dm_call_smoke;
+mod gifs;
 #[cfg(test)]
 mod media_smoke;
+mod profile;
 mod remote_video;
 mod screen_capture;
 mod screen_share;
@@ -46,9 +46,11 @@ mod ui;
 mod ui_assets;
 mod ui_audio_devices;
 mod ui_chat;
+mod ui_gifs;
 mod ui_login;
 mod ui_navigation;
 mod ui_roster;
+mod ui_settings;
 mod voice;
 mod voice_control;
 mod voice_roster;
@@ -73,6 +75,18 @@ pub(crate) enum ChatKind {
 
 enum Update {
     Login(Result<Session, ApiError>),
+    RestoredSession(Result<Session, ApiError>),
+    GifAvailability(Result<bool, ApiError>),
+    GifResults {
+        revision: u64,
+        more: bool,
+        result: Result<gifs::Page, ApiError>,
+    },
+    VoiceVibe {
+        space: String,
+        channel: String,
+        result: Result<Channel, ApiError>,
+    },
     Spaces(Result<Vec<Space>, ApiError>),
     Direct(direct::Update),
     Channels {
@@ -96,6 +110,7 @@ enum Update {
         kind: ChatKind,
         channel: String,
         text: String,
+        clear_draft: bool,
         result: Result<ChatMessage, ApiError>,
     },
     Socket {
@@ -165,6 +180,12 @@ struct Envelope {
 }
 
 pub(crate) struct App {
+    profile: profile::Profile,
+    pub(crate) preferences: profile::Preferences,
+    pub(crate) settings_page: Option<ui_settings::Page>,
+    pub(crate) settings_error: Option<String>,
+    pub(crate) gif_picker: gifs::Picker,
+    gif_assets: gifs::MediaCache,
     runtime: Runtime,
     api: Api,
     repaint: egui::Context,
@@ -187,7 +208,6 @@ pub(crate) struct App {
     voice_applied: voice_control::Preferences,
     audio_selection: watch::Sender<audio_devices::Selection>,
     audio_devices: audio_devices::AudioDevices,
-    audio_dialog: bool,
     audio_loading: bool,
     pub(crate) audio_error: Option<String>,
     space_muted: bool,
@@ -208,7 +228,6 @@ pub(crate) struct App {
     pub(crate) channels: Vec<Channel>,
     pub(crate) space_details: Option<ui_roster::SpaceDetails>,
     pub(crate) loading_space_details: bool,
-    pub(crate) members_open: bool,
     pub(crate) direct: Directory,
     pub(crate) chat_kind: ChatKind,
     pub(crate) messages: Vec<ChatMessage>,
@@ -246,8 +265,19 @@ pub(crate) struct App {
 impl App {
     fn new(ctx: &egui::Context) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         ui::configure(ctx);
+        let profile = profile::Profile::current();
+        let preferences = profile.preferences();
+        ctx.set_zoom_factor(f32::from(preferences.zoom) / 100.0);
+        let server = profile.address();
+        let audio = preferences.audio.clone();
         let (tx, rx) = mpsc::channel(128);
-        Ok(Self {
+        let mut app = Self {
+            profile,
+            preferences,
+            settings_page: None,
+            settings_error: None,
+            gif_picker: gifs::Picker::default(),
+            gif_assets: gifs::MediaCache::default(),
             runtime: Runtime::new()?,
             api: Api::new()?,
             repaint: ctx.clone(),
@@ -268,9 +298,8 @@ impl App {
             voice_space: None,
             voice_wanted: voice_control::Preferences::default(),
             voice_applied: voice_control::Preferences::default(),
-            audio_selection: watch::Sender::new(audio_devices::Selection::default()),
+            audio_selection: watch::Sender::new(audio),
             audio_devices: audio_devices::AudioDevices::default(),
-            audio_dialog: false,
             audio_loading: false,
             audio_error: None,
             space_muted: false,
@@ -283,9 +312,7 @@ impl App {
             connected_once: false,
             deleted_messages: HashSet::new(),
             saved_drafts: HashMap::new(),
-            server: profile_path()
-                .and_then(|path| std::fs::read_to_string(path).ok())
-                .unwrap_or_default(),
+            server,
             username: String::new(),
             password: String::new(),
             session: None,
@@ -293,7 +320,6 @@ impl App {
             channels: Vec::new(),
             space_details: None,
             loading_space_details: false,
-            members_open: true,
             direct: Directory::default(),
             chat_kind: ChatKind::Channel,
             messages: Vec::new(),
@@ -326,7 +352,73 @@ impl App {
             picker_task: None,
             share_stop: None,
             share_revision: 0,
-        })
+        };
+        app.restore_saved_session();
+        Ok(app)
+    }
+
+    fn restore_saved_session(&mut self) {
+        if !self.preferences.remember {
+            return;
+        }
+        match self.profile.session() {
+            Ok(Some(saved)) => {
+                self.server = saved.origin.clone();
+                self.logging_in = true;
+                let api = self.api.clone();
+                self.launch(
+                    async move { Update::RestoredSession(api.restore_session(saved).await) },
+                );
+            }
+            Ok(None) => {}
+            Err(_) => {
+                self.status = Some("Сохранённый вход не удалось открыть. Войдите снова.".into())
+            }
+        }
+    }
+
+    pub(crate) fn save_preferences(&mut self) {
+        self.settings_error = self
+            .profile
+            .save_preferences(&self.preferences)
+            .err()
+            .map(|_| "Не удалось сохранить настройки на этом ПК.".into());
+    }
+
+    fn zoom_shortcuts(&mut self, ctx: &egui::Context) {
+        let changed = ctx.input_mut(|input| {
+            let modifiers = egui::Modifiers::COMMAND;
+            if input.consume_key(modifiers, egui::Key::Num0) {
+                return Some(100);
+            }
+            if input.consume_key(modifiers, egui::Key::Plus)
+                || input.consume_key(modifiers, egui::Key::Equals)
+            {
+                return Some(self.preferences.zoom.saturating_add(10).min(150));
+            }
+            if input.consume_key(modifiers, egui::Key::Minus) {
+                return Some(self.preferences.zoom.saturating_sub(10).max(75));
+            }
+            None
+        });
+        if let Some(zoom) = changed {
+            self.preferences.zoom = zoom;
+            ctx.set_zoom_factor(f32::from(zoom) / 100.0);
+            self.save_preferences();
+        }
+    }
+
+    pub(crate) fn update_remember_session(&mut self) {
+        let result = if self.preferences.remember {
+            self.session
+                .as_ref()
+                .map_or(Ok(()), |session| self.profile.save_session(session))
+        } else {
+            self.profile.forget_session()
+        };
+        if result.is_err() {
+            self.settings_error = Some("Не удалось обновить сохранённый вход.".into());
+        }
     }
 
     fn launch(&self, future: impl Future<Output = Update> + Send + 'static) {
@@ -363,13 +455,24 @@ impl App {
     }
 
     pub(crate) fn logout(&mut self) {
+        let failed = self.profile.forget_session().is_err();
+        self.clear_active_session();
+        if failed {
+            self.status = Some("Не удалось удалить сохранённый вход Windows.".into());
+        }
+    }
+
+    fn clear_active_session(&mut self) {
         self.leave_voice();
         self.dm_commands = None;
         self.dm_call = dm_call::State::Idle;
         self.dm_call_deadline = None;
-        self.audio_dialog = false;
         self.audio_loading = false;
         self.audio_error = None;
+        self.settings_page = None;
+        self.settings_error = None;
+        self.gif_picker = gifs::Picker::default();
+        self.gif_assets = gifs::MediaCache::default();
         let previous = std::mem::replace(
             &mut self.socket_control,
             watch::Sender::new(socket::Control::default()),
@@ -589,7 +692,6 @@ impl App {
     }
 
     pub(crate) fn open_audio_devices(&mut self) {
-        self.audio_dialog = true;
         if self.audio_loading {
             return;
         }
@@ -603,16 +705,44 @@ impl App {
     }
 
     pub(crate) fn microphone_speaking(&self) -> bool {
-        self.media_room
+        !self.voice_muted
+            && self
+                .media_room
+                .as_ref()
+                .is_some_and(|room| room.local_participant().is_speaking())
+    }
+
+    pub(crate) fn user_speaking(&self, channel: &str, user_id: &str, user: Option<&User>) -> bool {
+        if self.voice_channel.as_deref() != Some(channel) || self.voice_deafened {
+            return false;
+        }
+        if self
+            .session
             .as_ref()
-            .is_some_and(|room| room.local_participant().is_speaking())
+            .is_some_and(|session| session.user.id == user_id)
+        {
+            return self.microphone_speaking();
+        }
+        self.media_room.as_ref().is_some_and(|room| {
+            room.remote_participants().values().any(|participant| {
+                let identity = participant.identity();
+                let id = identity
+                    .as_str()
+                    .split_once(':')
+                    .map_or(identity.as_str(), |(id, _)| id);
+                participant.is_speaking()
+                    && (id == user_id
+                        || (self.voice_space.is_none()
+                            && user.and_then(|user| user.home_user_id.as_deref()) == Some(id)))
+            })
+        })
     }
 
     pub(crate) fn microphone_starting(&self) -> bool {
         !self.voice_muted && self.voice_applied.muted
     }
 
-    fn audio_settings(&mut self, ctx: &egui::Context) {
+    pub(crate) fn audio_settings(&mut self, ui: &mut egui::Ui) {
         let selection = self.audio_selection.borrow().clone();
         let status = if self.voice_active {
             self.microphone_blocker().or_else(|| {
@@ -633,17 +763,21 @@ impl App {
             microphone_status: status,
             error: self.audio_error.as_deref(),
         };
-        match ui_audio_devices::show(ctx, &mut self.audio_dialog, menu) {
+        match ui_audio_devices::show(ui, menu) {
             Some(ui_audio_devices::Action::Refresh) => self.open_audio_devices(),
             Some(ui_audio_devices::Action::SelectInput(input)) => {
                 self.audio_error = None;
                 self.audio_selection
                     .send_modify(|devices| devices.input = input);
+                self.preferences.audio = self.audio_selection.borrow().clone();
+                self.save_preferences();
             }
             Some(ui_audio_devices::Action::SelectOutput(output)) => {
                 self.audio_error = None;
                 self.audio_selection
                     .send_modify(|devices| devices.output = output);
+                self.preferences.audio = self.audio_selection.borrow().clone();
+                self.save_preferences();
             }
             None => {}
         }
@@ -1113,10 +1247,14 @@ impl App {
     }
 
     pub(crate) fn send_message(&mut self) {
-        if self.sending || self.draft.trim().is_empty() {
+        self.send_chat_text(self.draft.clone(), true);
+    }
+
+    pub(crate) fn send_chat_text(&mut self, text: String, clear_draft: bool) {
+        if self.sending || text.trim().is_empty() {
             return;
         }
-        if self.draft.encode_utf16().count() > MESSAGE_LIMIT {
+        if text.encode_utf16().count() > MESSAGE_LIMIT {
             self.status = Some(format!(
                 "Сообщение должно содержать не более {MESSAGE_LIMIT} символов."
             ));
@@ -1128,7 +1266,6 @@ impl App {
         };
         self.status = None;
         self.sending = true;
-        let text = self.draft.clone();
         let kind = self.chat_kind;
         let api = self.api.clone();
         self.launch(async move {
@@ -1143,6 +1280,7 @@ impl App {
                 kind,
                 channel,
                 text,
+                clear_draft,
                 result,
             }
         });
@@ -1229,11 +1367,7 @@ impl App {
                 self.sync_voice();
             }
             socket::Event::AuthenticationFailed => {
-                self.socket_ready = false;
-                self.voice_roster = voice_roster::VoiceRoster::default();
-                self.dm_commands = None;
-                self.drop_dm_call();
-                self.leave_voice();
+                self.logout();
                 self.status = Some("Сессия завершилась. Войдите снова.".into());
             }
             socket::Event::Changed(message) => {
@@ -1253,6 +1387,9 @@ impl App {
             socket::Event::DirectCall(event) => self.apply_dm_call(event),
             socket::Event::UserUpdated(user) => {
                 self.updated_profiles.insert(user.id.clone(), user);
+            }
+            socket::Event::ChannelUpdated { space, channel } => {
+                self.apply_channel_update(&space, channel)
             }
             socket::Event::MemberChanged { space, member } => {
                 if let Some(details) = &mut self.space_details
@@ -1346,18 +1483,64 @@ impl App {
                 }
             }
             Update::Direct(update) => self.apply_direct_update(update),
-            Update::Login(result) => {
+            update @ (Update::Login(_) | Update::RestoredSession(_)) => {
+                let restored = matches!(update, Update::RestoredSession(_));
+                let result = match update {
+                    Update::Login(result) | Update::RestoredSession(result) => result,
+                    _ => unreachable!(),
+                };
                 self.logging_in = false;
                 match result {
                     Ok(session) => {
                         self.server = session.origin.as_str().to_owned();
-                        if let Err(error) = save_server(&self.server) {
-                            eprintln!("could not save the server address: {error}");
-                        }
+                        let persistence = self.profile.save_address(&self.server).and_then(|()| {
+                            if self.preferences.remember && !restored {
+                                self.profile.save_session(&session)
+                            } else {
+                                Ok(())
+                            }
+                        });
                         self.session = Some(session);
                         self.reconnect();
+                        if let Some(session) = self.session.clone() {
+                            let api = self.api.clone();
+                            self.launch(async move {
+                                Update::GifAvailability(api.gif_enabled(&session).await)
+                            });
+                        }
+                        if persistence.is_err() {
+                            self.status = Some("Не удалось сохранить вход на этом ПК.".into());
+                        }
+                    }
+                    Err(
+                        ApiError::Rejected {
+                            status: 401 | 403, ..
+                        }
+                        | ApiError::InvalidAddress,
+                    ) if restored => {
+                        let _ = self.profile.forget_session();
+                        self.status = Some("Сессия завершилась. Войдите снова.".into());
                     }
                     Err(error) => self.report(error),
+                }
+            }
+            Update::GifAvailability(result) => {
+                self.gif_picker.enabled = result.unwrap_or(false);
+            }
+            Update::GifResults {
+                revision,
+                more,
+                result,
+            } => self.gif_picker.apply(revision, more, result),
+            Update::VoiceVibe {
+                space,
+                channel,
+                result,
+            } => {
+                self.gif_picker
+                    .complete_vibe(&channel, result.as_ref().err());
+                if let Ok(channel) = result {
+                    self.apply_channel_update(&space, channel);
                 }
             }
             Update::Spaces(result) => match result {
@@ -1447,6 +1630,7 @@ impl App {
                 kind,
                 channel,
                 text,
+                clear_draft,
                 result,
             } => {
                 self.sending = false;
@@ -1455,11 +1639,11 @@ impl App {
                         if self.chat_kind == kind
                             && self.selected_channel.as_deref() == Some(&channel)
                         {
-                            if self.draft == text {
+                            if clear_draft && self.draft == text {
                                 self.draft.clear();
                             }
                             self.upsert_message(message);
-                        } else {
+                        } else if clear_draft {
                             let previous = (kind, channel);
                             if self.saved_drafts.get(&previous) == Some(&text) {
                                 self.saved_drafts.remove(&previous);
@@ -1488,6 +1672,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.zoom_shortcuts(ctx);
         for _ in 0..128 {
             let Ok(Envelope { session, update }) = self.rx.try_recv() else {
                 break;
@@ -1504,7 +1689,8 @@ impl eframe::App for App {
         }
         self.poll_dm_call(ctx);
         ui::render(ctx, self);
-        self.audio_settings(ctx);
+        ui_settings::render(ctx, self);
+        ui_gifs::render(ctx, self);
         let room = self
             .media_room
             .clone()
@@ -1516,7 +1702,7 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         let voice = self.voice_task.take();
         let socket = self.socket_task.take();
-        self.logout();
+        self.clear_active_session();
         let _ = self.runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(1), async {
                 let finish = |task: Option<JoinHandle<()>>| async move {
@@ -1548,30 +1734,6 @@ pub(crate) fn message_text(content: &str) -> Cow<'_, str> {
         return Cow::Borrowed("Стикер");
     }
     Cow::Borrowed(content)
-}
-
-fn profile_path() -> Option<PathBuf> {
-    if cfg!(test) {
-        return None;
-    }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .map(|path| path.join("BackspaceNative").join("server-url"))
-}
-
-fn save_server(address: &str) -> std::io::Result<()> {
-    let Some(path) = profile_path() else {
-        return Ok(());
-    };
-    let Some(parent) = path.parent() else {
-        return Ok(());
-    };
-    std::fs::create_dir_all(parent)?;
-    let mut pending = tempfile::NamedTempFile::new_in(parent)?;
-    pending.write_all(address.as_bytes())?;
-    pending.as_file().sync_all()?;
-    pending.persist(path)?;
-    Ok(())
 }
 
 fn main() -> eframe::Result<()> {

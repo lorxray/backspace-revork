@@ -31,6 +31,7 @@ pub(crate) fn semibold(size: f32) -> FontId {
 }
 
 pub(crate) fn configure(ctx: &Context) {
+    ctx.options_mut(|options| options.zoom_with_keyboard = false);
     let mut fonts = FontDefinitions::default();
     for (name, bytes) in [
         (
@@ -96,14 +97,22 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         ui_login::render(ctx, app);
         return;
     }
+    let width = ctx.content_rect().width();
+    let nav_min = (width * 0.33).clamp(156.0, 248.0);
+    let nav_max = (width * 0.43).clamp(nav_min, 380.0);
+    let header_inset = if width < 820.0 || app.preferences.compact {
+        12
+    } else {
+        20
+    };
     egui::SidePanel::left("backspace-navigation")
         .resizable(true)
-        .default_width(ui_navigation::DEFAULT_WIDTH)
-        .width_range(248.0..=380.0)
+        .default_width(ui_navigation::DEFAULT_WIDTH.min(nav_max))
+        .width_range(nav_min..=nav_max)
         .frame(Frame::NONE.fill(BASE))
         .show(ctx, |ui| ui_navigation::render(ui, app));
 
-    if app.members_open
+    if app.preferences.members
         && can_show_members(ctx)
         && app.chat_kind == ChatKind::Channel
         && app.selected_space.is_some()
@@ -127,11 +136,14 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         .frame(
             Frame::NONE
                 .fill(CHAT)
-                .inner_margin(Margin::symmetric(20, 0)),
+                .inner_margin(Margin::symmetric(header_inset, 0)),
         )
         .show(ctx, |ui| {
             let top = ui.cursor().top();
-            let range = ui.max_rect().expand2(vec2(20.0, 0.0)).x_range();
+            let range = ui
+                .max_rect()
+                .expand2(vec2(f32::from(header_inset), 0.0))
+                .x_range();
             ui_chat::header(ui, app);
             ui.painter()
                 .hline(range, top + 47.5, Stroke::new(1.0_f32, BORDER));
@@ -206,6 +218,54 @@ fn incoming_call(ctx: &Context, app: &mut App) {
 
 pub(crate) fn can_show_members(ctx: &Context) -> bool {
     ctx.input(|input| input.content_rect().width() >= 940.0)
+}
+
+#[cfg(test)]
+#[test]
+fn sidebar_reserves_chat_space_at_supported_window_sizes_and_zoom() {
+    use egui::{Id, RawInput, containers::panel::PanelState};
+
+    for (width, height, zoom) in [
+        (640.0, 420.0, 1.5),
+        (960.0, 600.0, 1.25),
+        (1200.0, 800.0, 1.0),
+    ] {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx).unwrap();
+        app.session = Some(crate::api::Session {
+            origin: url::Url::parse("http://127.0.0.1").unwrap(),
+            token: String::new(),
+            user: serde_json::from_str(r#"{"id":"1","username":"fixture"}"#).unwrap(),
+        });
+        app.selected_space = Some("space".into());
+        app.selected_channel = Some("channel".into());
+        app.settings_page = Some(crate::ui_settings::Page::Appearance);
+        app.preferences.zoom = (zoom * 100.0) as u16;
+        ctx.set_zoom_factor(zoom);
+        for _ in 0..2 {
+            let output = ctx.run(
+                RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height))),
+                    ..Default::default()
+                },
+                |ctx| {
+                    render(ctx, &mut app);
+                    crate::ui_settings::render(ctx, &mut app);
+                },
+            );
+            assert!(!output.shapes.is_empty());
+        }
+        let bounds = ctx.content_rect().width();
+        let nav = PanelState::load(&ctx, Id::new("backspace-navigation"))
+            .unwrap()
+            .size()
+            .x;
+        assert!(
+            nav <= bounds * 0.48,
+            "navigation width {nav} in {bounds} at {zoom}"
+        );
+        assert!(bounds - nav >= 230.0, "the chat remains usable after zoom");
+    }
 }
 
 pub(crate) fn display_name(user: &User) -> &str {
