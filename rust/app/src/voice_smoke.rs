@@ -151,6 +151,10 @@ fn isolated_server_native_voice_round_trip() {
     assert_eq!(app.voice_channel.as_deref(), Some(channel.as_str()));
     assert!(app.voice_muted);
     assert!(!app.voice_deafened);
+    assert!(
+        app.microphone_blocker().is_none(),
+        "the mic can be enabled by a member with the default grant"
+    );
 
     let user = session.user.id.as_str();
     let channel_id = channel.as_str();
@@ -178,6 +182,7 @@ fn isolated_server_native_voice_round_trip() {
         });
         assert!(app.voice_muted);
         assert_eq!(app.voice_deafened, deafened);
+        assert_eq!(app.microphone_blocker().is_some(), deafened);
         app.runtime.block_on(wait_for_frame(
             &mut observer,
             "updated Backspace voice status",

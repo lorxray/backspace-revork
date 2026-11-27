@@ -250,7 +250,7 @@ async fn isolated_server_native_camera_offer_and_video_round_trip() {
             .await
             .expect("connect the camera publisher");
         eprintln!("camera fixture: publisher connected");
-        let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token)
+        let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token, Default::default())
             .await
             .expect("connect the actual native viewer");
         eprintln!("camera fixture: viewer connected");

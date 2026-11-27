@@ -21,8 +21,10 @@ and the header button toggles the member roster. Click a member for their
 profile or to start a direct chat. The native app bundles the same Inter
 typeface used by the Russian web UI.
 
-For voice channels, the client uses the system audio defaults and starts muted.
-Enable the microphone or deactivate playback from the call panel.
+Voice channels and direct calls start muted. Enable the microphone or
+deactivate playback from the call panel. Open **Настройки → Настройки звука**
+to select a Windows input and output while the microphone is muted. The
+call panel shows microphone permission and device errors.
 
 In a voice channel, select **Демонстрация экрана** to share a monitor or use
 the Windows picker to share a window. System audio is optional when choosing a
@@ -35,7 +37,8 @@ Choose a camera from the call panel to broadcast through LiveKit. In
 
 Open **Личные сообщения** to find an account on the current server, start a
 conversation, or return to an existing one. Direct chat uses the same message
-composer and history navigation as text channels.
+composer and history navigation as text channels. Use the phone button in
+the chat header to call another account on the same server.
 
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
@@ -46,8 +49,8 @@ node rust/app/scripts/server-smoke.mjs
 ```
 
 Pass `--livekit <path-to-livekit-server.exe>` to that script to test the
-voice channel lifecycle, bidirectional synthetic voice, screen video and
-audio, and camera tracks. Use the Windows LiveKit 1.9.11 executable to match Backspace's
+voice channel lifecycle, direct calls, bidirectional synthetic voice,
+screen video and audio, and camera tracks. Use the Windows LiveKit 1.9.11 executable to match Backspace's
 deployment. From the crate directory, run the Windows capture checks on an
 interactive desktop:
 

@@ -5,6 +5,7 @@ use tokio::{sync::watch, time::timeout};
 
 use crate::{
     api::{Api, Session},
+    audio_devices::Selection,
     voice::{self, CallEvent, VideoOffer, VideoTarget},
 };
 
@@ -37,7 +38,14 @@ pub(crate) enum Event {
         current: Option<(VideoTarget, RemoteVideoTrack)>,
     },
     PublishPermissionsChanged,
+    SpeakersChanged,
+    AudioProblem(Option<String>),
     Ended(Option<String>),
+}
+
+pub(crate) enum Target {
+    Space(String),
+    Direct(String),
 }
 
 async fn cancelled(control: &mut watch::Receiver<Option<Preferences>>) {
@@ -51,9 +59,10 @@ async fn cancelled(control: &mut watch::Receiver<Option<Preferences>>) {
 pub(crate) async fn run<F, Response>(
     api: Api,
     session: Session,
-    channel: String,
+    target: Target,
     mut control: watch::Receiver<Option<Preferences>>,
     mut videos: watch::Receiver<Option<VideoTarget>>,
+    mut devices: watch::Receiver<Selection>,
     mut notify: F,
 ) where
     F: FnMut(Event) -> Response + Send,
@@ -62,12 +71,22 @@ pub(crate) async fn run<F, Response>(
     if control.borrow().is_none() {
         return;
     }
+    let initial_devices = devices.borrow_and_update().clone();
     let connect = async {
-        let grant = api
-            .voice_token(&session, &channel)
-            .await
-            .map_err(|error| error.to_string())?;
-        voice::connect(grant.url.as_str(), &grant.token).await
+        let grant = match &target {
+            Target::Space(channel) => api.voice_token(&session, channel).await,
+            Target::Direct(channel) => api.dm_voice_token(&session, channel).await,
+        }
+        .map_err(|error| match error {
+            crate::api::ApiError::Rejected { code, .. } if code == "voice_disabled" => {
+                "Голосовые звонки выключены на этом сервере.".into()
+            }
+            crate::api::ApiError::Rejected { code, .. } if code == "voice_connect_forbidden" => {
+                "У вас нет права подключаться к этому голосовому каналу.".into()
+            }
+            _ => error.to_string(),
+        })?;
+        voice::connect(grant.url.as_str(), &grant.token, initial_devices).await
     };
     let mut call = match tokio::select! {
         result = timeout(Duration::from_secs(25), connect) => result,
@@ -97,8 +116,24 @@ pub(crate) async fn run<F, Response>(
         let _ = call.close().await;
         return;
     }
+    if let Some(error) = call.playback_problem.clone()
+        && !notify(Event::AudioProblem(Some(error))).await
+    {
+        let _ = call.close().await;
+        return;
+    }
     let ended = loop {
         tokio::select! {
+            changed = devices.changed() => {
+                if changed.is_err() {
+                    break None;
+                }
+                let requested = devices.borrow_and_update().clone();
+                let problem = call.select_devices(requested).err();
+                if !notify(Event::AudioProblem(problem)).await {
+                    break None;
+                }
+            }
             changed = videos.changed() => {
                 if changed.is_err() {
                     break None;
@@ -118,22 +153,23 @@ pub(crate) async fn run<F, Response>(
                     break None;
                 }
                 let Some(desired) = desired else { break None };
+                let wants_microphone = || control.borrow().is_some_and(|latest| !latest.muted && !latest.deafened);
                 let mut problem = None;
                 if desired.muted && !applied.muted {
-                    if let Err(error) = call.set_muted(true).await {
+                    if let Err(error) = call.set_muted(true, wants_microphone).await {
                         break Some(error);
                     }
                     applied.muted = true;
                 }
                 if desired.deafened != applied.deafened {
-                    if let Err(error) = call.set_deafened(desired.deafened).await {
+                    if let Err(error) = call.set_deafened(desired.deafened, wants_microphone).await {
                         problem = Some(error);
                     } else {
                         applied.deafened = desired.deafened;
                     }
                 }
                 if !desired.muted && applied.muted {
-                    if let Err(error) = call.set_muted(false).await {
+                    if let Err(error) = call.set_muted(false, wants_microphone).await {
                         problem = Some(error);
                     } else {
                         applied.muted = false;
@@ -152,6 +188,7 @@ pub(crate) async fn run<F, Response>(
                         current: call.current_video(),
                     },
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
+                    Some(CallEvent::SpeakersChanged) => Event::SpeakersChanged,
                     Some(CallEvent::Disconnected) | None => break Some("Соединение с голосовым каналом завершилось.".into()),
                 };
                 if !notify(event).await {

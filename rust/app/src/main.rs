@@ -23,10 +23,14 @@ use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space};
 use crate::direct::Directory;
 
 mod api;
+mod audio_devices;
 mod camera_capture;
 mod camera_share;
 mod camera_ui;
 mod direct;
+mod dm_call;
+#[cfg(test)]
+mod dm_call_smoke;
 #[cfg(test)]
 mod media_smoke;
 mod remote_video;
@@ -40,6 +44,7 @@ mod socket;
 mod system_audio;
 mod ui;
 mod ui_assets;
+mod ui_audio_devices;
 mod ui_chat;
 mod ui_login;
 mod ui_navigation;
@@ -79,6 +84,7 @@ enum Update {
         selection: u64,
         result: Result<ui_roster::SpaceDetails, ApiError>,
     },
+    AudioDevices(Result<audio_devices::AudioDevices, String>),
     History {
         channel: String,
         selection: u64,
@@ -166,6 +172,9 @@ pub(crate) struct App {
     rx: mpsc::Receiver<Envelope>,
     socket_task: Option<JoinHandle<()>>,
     socket_control: watch::Sender<socket::Control>,
+    dm_commands: Option<mpsc::Sender<dm_call::Command>>,
+    pub(crate) dm_call: dm_call::State,
+    dm_call_deadline: Option<std::time::Instant>,
     voice_task: Option<JoinHandle<()>>,
     voice_control: Option<watch::Sender<Option<voice_control::Preferences>>>,
     voice_revision: u64,
@@ -173,6 +182,11 @@ pub(crate) struct App {
     voice_space: Option<String>,
     voice_wanted: voice_control::Preferences,
     voice_applied: voice_control::Preferences,
+    audio_selection: watch::Sender<audio_devices::Selection>,
+    audio_devices: audio_devices::AudioDevices,
+    audio_dialog: bool,
+    audio_loading: bool,
+    pub(crate) audio_error: Option<String>,
     space_muted: bool,
     space_deafened: bool,
     permission_muted: bool,
@@ -239,6 +253,9 @@ impl App {
             rx,
             socket_task: None,
             socket_control: watch::Sender::new(socket::Control::default()),
+            dm_commands: None,
+            dm_call: dm_call::State::Idle,
+            dm_call_deadline: None,
             voice_task: None,
             voice_control: None,
             voice_revision: 0,
@@ -246,6 +263,11 @@ impl App {
             voice_space: None,
             voice_wanted: voice_control::Preferences::default(),
             voice_applied: voice_control::Preferences::default(),
+            audio_selection: watch::Sender::new(audio_devices::Selection::default()),
+            audio_devices: audio_devices::AudioDevices::default(),
+            audio_dialog: false,
+            audio_loading: false,
+            audio_error: None,
             space_muted: false,
             space_deafened: false,
             permission_muted: false,
@@ -337,6 +359,12 @@ impl App {
 
     pub(crate) fn logout(&mut self) {
         self.leave_voice();
+        self.dm_commands = None;
+        self.dm_call = dm_call::State::Idle;
+        self.dm_call_deadline = None;
+        self.audio_dialog = false;
+        self.audio_loading = false;
+        self.audio_error = None;
         let previous = std::mem::replace(
             &mut self.socket_control,
             watch::Sender::new(socket::Control::default()),
@@ -416,15 +444,27 @@ impl App {
         {
             return;
         }
-        let (Some(session), Some(space)) = (self.session.clone(), self.selected_space.clone())
-        else {
+        let Some(space) = self.selected_space.clone() else {
             return;
         };
         self.leave_voice();
+        self.begin_voice(channel, Some(space));
+    }
+
+    fn begin_voice(&mut self, channel: String, space: Option<String>) {
+        let Some(session) = self.session.clone() else {
+            return;
+        };
         let previous = self.voice_task.take();
         self.voice_channel = Some(channel.clone());
-        self.voice_space = Some(space);
+        let target = if space.is_some() {
+            voice_control::Target::Space(channel)
+        } else {
+            voice_control::Target::Direct(channel)
+        };
+        self.voice_space = space;
         self.voice_connecting = true;
+        self.audio_error = None;
         let (control, settings) = watch::channel(Some(self.voice_wanted));
         self.voice_control = Some(control);
         let (videos_control, videos) = watch::channel(None);
@@ -434,6 +474,7 @@ impl App {
         let repaint = self.repaint.clone();
         let session_id = self.session_id;
         let revision = self.voice_revision;
+        let devices = self.audio_selection.subscribe();
         self.voice_task = Some(self.runtime.spawn(async move {
             // LiveKit uses a shared platform audio device in this process.
             if let Some(mut previous) = previous
@@ -444,28 +485,41 @@ impl App {
                 previous.abort();
                 let _ = previous.await;
             }
-            voice_control::run(api, session, channel, settings, videos, move |event| {
-                let tx = tx.clone();
-                let repaint = repaint.clone();
-                async move {
-                    let ok = tx
-                        .send(Envelope {
-                            session: session_id,
-                            update: Update::Voice { revision, event },
-                        })
-                        .await
-                        .is_ok();
-                    if ok {
-                        repaint.request_repaint();
+            voice_control::run(
+                api,
+                session,
+                target,
+                settings,
+                videos,
+                devices,
+                move |event| {
+                    let tx = tx.clone();
+                    let repaint = repaint.clone();
+                    async move {
+                        let ok = tx
+                            .send(Envelope {
+                                session: session_id,
+                                update: Update::Voice { revision, event },
+                            })
+                            .await
+                            .is_ok();
+                        if ok {
+                            repaint.request_repaint();
+                        }
+                        ok
                     }
-                    ok
-                }
-            })
+                },
+            )
             .await;
         }));
     }
 
     pub(crate) fn leave_voice(&mut self) {
+        self.hang_up_dm();
+        self.stop_voice_media();
+    }
+
+    fn stop_voice_media(&mut self) {
         if let Some(control) = self.voice_control.take() {
             control.send_replace(None);
         }
@@ -495,10 +549,91 @@ impl App {
     }
 
     pub(crate) fn toggle_voice_mute(&mut self) {
-        if self.voice_active && self.socket_ready && !self.space_muted && !self.permission_muted {
+        if self.microphone_blocker().is_none() {
             self.voice_wanted.muted = !self.voice_wanted.muted;
             self.voice_status = None;
             self.sync_voice();
+        }
+    }
+
+    pub(crate) fn microphone_blocker(&self) -> Option<&'static str> {
+        if !self.voice_active {
+            Some("Микрофон доступен после подключения к звонку.")
+        } else if !self.socket_ready {
+            Some("Дождитесь подключения к серверу.")
+        } else if self.space_muted {
+            Some("Микрофон выключен модератором.")
+        } else if self.microphone_permission_denied() {
+            Some("В этом канале вам запрещено говорить.")
+        } else if self.voice_deafened {
+            Some("Сначала включите звук.")
+        } else {
+            None
+        }
+    }
+
+    fn microphone_permission_denied(&self) -> bool {
+        self.permission_muted
+            || self
+                .media_room
+                .as_deref()
+                .is_some_and(|room| !voice::microphone_allowed(room))
+    }
+
+    pub(crate) fn open_audio_devices(&mut self) {
+        self.audio_dialog = true;
+        if self.audio_loading {
+            return;
+        }
+        self.audio_loading = true;
+        self.launch(async {
+            let result = tokio::task::spawn_blocking(audio_devices::enumerate)
+                .await
+                .unwrap_or_else(|_| Err("Не удалось получить список устройств Windows.".into()));
+            Update::AudioDevices(result)
+        });
+    }
+
+    pub(crate) fn microphone_speaking(&self) -> bool {
+        self.media_room
+            .as_ref()
+            .is_some_and(|room| room.local_participant().is_speaking())
+    }
+
+    fn audio_settings(&mut self, ctx: &egui::Context) {
+        let selection = self.audio_selection.borrow().clone();
+        let status = if self.voice_active {
+            self.microphone_blocker().or_else(|| {
+                (!self.voice_muted).then_some("Выключите микрофон, чтобы поменять устройства.")
+            })
+        } else {
+            None
+        };
+        let menu = ui_audio_devices::State {
+            inputs: &self.audio_devices.inputs,
+            outputs: &self.audio_devices.outputs,
+            default_input: self.audio_devices.default_input.as_deref(),
+            default_output: self.audio_devices.default_output.as_deref(),
+            input: selection.input.as_deref(),
+            output: selection.output.as_deref(),
+            loading: self.audio_loading,
+            can_select: self.voice_muted && self.voice_applied.muted,
+            microphone_status: status,
+            error: self.audio_error.as_deref(),
+        };
+        match ui_audio_devices::show(ctx, &mut self.audio_dialog, menu) {
+            Some(ui_audio_devices::Action::Refresh) => self.open_audio_devices(),
+            Some(ui_audio_devices::Action::SelectInput(input)) => {
+                self.audio_error = None;
+                self.audio_selection
+                    .send_modify(|devices| devices.input = input);
+            }
+            Some(ui_audio_devices::Action::SelectOutput(output)) => {
+                self.audio_error = None;
+                self.audio_selection
+                    .send_modify(|devices| devices.output = output);
+            }
+            None => {}
         }
     }
 
@@ -682,7 +817,7 @@ impl App {
         voice_control::Preferences {
             muted: self.voice_wanted.muted
                 || self.space_muted
-                || self.permission_muted
+                || self.microphone_permission_denied()
                 || !self.socket_ready,
             deafened: self.voice_wanted.deafened || self.space_deafened,
         }
@@ -708,10 +843,11 @@ impl App {
                 .filter(|_| self.voice_active)
                 .map(|channel| socket::VoicePresence {
                     channel: channel.clone(),
+                    direct: self.voice_space.is_none(),
                     muted: self.voice_applied.muted
                         || self.voice_applied.deafened
                         || self.space_muted
-                        || self.permission_muted,
+                        || self.microphone_permission_denied(),
                     deafened: self.voice_applied.deafened || self.space_deafened,
                     sharing: self.share_phase == SharePhase::Active,
                     camera: self.camera.is_broadcasting(),
@@ -727,6 +863,14 @@ impl App {
     fn apply_voice(&mut self, event: voice_control::Event) {
         match event {
             voice_control::Event::Connected(room) => {
+                if let dm_call::State::Connecting { dm_channel_id } = &self.dm_call
+                    && self.voice_space.is_none()
+                    && self.voice_channel.as_ref() == Some(dm_channel_id)
+                {
+                    self.dm_call = dm_call::State::Active {
+                        dm_channel_id: dm_channel_id.clone(),
+                    };
+                }
                 self.media_room = Some(room);
                 self.voice_active = true;
                 self.voice_connecting = false;
@@ -738,6 +882,8 @@ impl App {
                 self.voice_status = Some("Переподключение к голосовому серверу…".into());
             }
             voice_control::Event::Reconnected => self.voice_status = None,
+            voice_control::Event::AudioProblem(problem) => self.audio_error = problem,
+            voice_control::Event::SpeakersChanged => {}
             voice_control::Event::Applied {
                 requested,
                 preferences,
@@ -1034,8 +1180,9 @@ impl App {
 
     fn update_socket(&mut self, event: socket::Event) {
         match event {
-            socket::Event::Ready => {
+            socket::Event::Ready(commands) => {
                 self.socket_ready = true;
+                self.dm_commands = Some(commands);
                 self.sync_voice();
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
                     self.load_direct_channels();
@@ -1053,12 +1200,16 @@ impl App {
             }
             socket::Event::Reconnecting => {
                 self.socket_ready = false;
+                self.dm_commands = None;
+                self.drop_dm_call();
                 self.stop_screen_share();
                 self.camera.stop();
                 self.sync_voice();
             }
             socket::Event::AuthenticationFailed => {
                 self.socket_ready = false;
+                self.dm_commands = None;
+                self.drop_dm_call();
                 self.leave_voice();
                 self.status = Some("Сессия завершилась. Войдите снова.".into());
             }
@@ -1076,6 +1227,7 @@ impl App {
                 }
             }
             socket::Event::Direct(event) => self.apply_direct_event(event),
+            socket::Event::DirectCall(event) => self.apply_dm_call(event),
             socket::Event::Presence { user_id, status } => {
                 if let Some(member) = self.space_details.as_mut().and_then(|details| {
                     details
@@ -1125,6 +1277,13 @@ impl App {
 
     fn apply(&mut self, update: Update) {
         match update {
+            Update::AudioDevices(result) => {
+                self.audio_loading = false;
+                match result {
+                    Ok(devices) => self.audio_devices = devices,
+                    Err(error) => self.audio_error = Some(error),
+                }
+            }
             Update::Direct(update) => self.apply_direct_update(update),
             Update::Login(result) => {
                 self.logging_in = false;
@@ -1280,7 +1439,9 @@ impl eframe::App for App {
         if self.camera.poll() {
             self.sync_voice();
         }
+        self.poll_dm_call(ctx);
         ui::render(ctx, self);
+        self.audio_settings(ctx);
         let room = self
             .media_room
             .clone()

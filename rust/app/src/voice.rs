@@ -6,12 +6,15 @@ use livekit::prelude::{
 };
 use tokio::sync::mpsc;
 
+use crate::audio_devices::{self, Selection};
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CallEvent {
     Reconnecting,
     Reconnected,
     Disconnected,
     RemoteVideoChanged,
+    SpeakersChanged,
     PublishPermissionsChanged,
 }
 
@@ -35,6 +38,8 @@ pub(crate) struct Call {
     room: Arc<Room>,
     events: mpsc::UnboundedReceiver<RoomEvent>,
     audio: PlatformAudio,
+    devices: Selection,
+    pub(crate) playback_problem: Option<String>,
     microphone: Option<LocalAudioTrack>,
     muted: bool,
     deafened: bool,
@@ -42,9 +47,12 @@ pub(crate) struct Call {
     watched_video: Option<VideoTarget>,
 }
 
-pub(crate) async fn connect(url: &str, token: &str) -> Result<Call, String> {
+pub(crate) async fn connect(url: &str, token: &str, devices: Selection) -> Result<Call, String> {
     let audio = PlatformAudio::new()
-        .map_err(|_| "Не удалось открыть звуковую подсистему Windows.".to_owned())?;
+        .map_err(|error| format!("Не удалось открыть звуковую подсистему Windows. {error}"))?;
+    let playback_problem = audio_devices::set_output(&audio, devices.output.as_deref())
+        .err()
+        .map(|error| error.to_string());
     let mut options = RoomOptions::default();
     options.auto_subscribe = false;
     let (room, events) = Room::connect(url, token, options)
@@ -54,6 +62,8 @@ pub(crate) async fn connect(url: &str, token: &str) -> Result<Call, String> {
         room: Arc::new(room),
         events,
         audio,
+        devices,
+        playback_problem,
         microphone: None,
         muted: true,
         deafened: false,
@@ -62,6 +72,18 @@ pub(crate) async fn connect(url: &str, token: &str) -> Result<Call, String> {
     };
     call.sync_playout();
     Ok(call)
+}
+
+pub(crate) fn microphone_allowed(room: &Room) -> bool {
+    room.local_participant()
+        .permission()
+        .is_none_or(|permission| {
+            permission.can_publish
+                && (permission.can_publish_sources.is_empty()
+                    || permission
+                        .can_publish_sources
+                        .contains(&(livekit_protocol::TrackSource::Microphone as i32)))
+        })
 }
 
 impl Call {
@@ -160,14 +182,36 @@ impl Call {
         None
     }
 
-    pub(crate) async fn set_muted(&mut self, muted: bool) -> Result<(), String> {
-        self.sync_microphone(muted || self.deafened).await?;
+    pub(crate) fn select_devices(&mut self, devices: Selection) -> Result<(), String> {
+        self.devices.input = devices.input;
+        if self.devices.output == devices.output && self.playback_problem.is_none() {
+            return Ok(());
+        }
+        audio_devices::switch_output(&self.audio, devices.output.as_deref())
+            .map_err(|error| error.to_string())?;
+        self.devices.output = devices.output;
+        self.playback_problem = None;
+        Ok(())
+    }
+
+    pub(crate) async fn set_muted(
+        &mut self,
+        muted: bool,
+        wants_microphone: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        self.sync_microphone(muted || self.deafened, wants_microphone)
+            .await?;
         self.muted = muted;
         Ok(())
     }
 
-    pub(crate) async fn set_deafened(&mut self, deafened: bool) -> Result<(), String> {
-        self.sync_microphone(self.muted || deafened).await?;
+    pub(crate) async fn set_deafened(
+        &mut self,
+        deafened: bool,
+        wants_microphone: impl Fn() -> bool,
+    ) -> Result<(), String> {
+        self.sync_microphone(self.muted || deafened, wants_microphone)
+            .await?;
         self.deafened = deafened;
         self.sync_playout();
         Ok(())
@@ -192,7 +236,9 @@ impl Call {
                     participant,
                 } => {
                     let identity = participant.identity();
-                    if !self.wants_publication(identity.as_str(), &publication) {
+                    if self.wants_publication(identity.as_str(), &publication) {
+                        track.enable();
+                    } else {
                         track.disable();
                     }
                 }
@@ -212,6 +258,7 @@ impl Call {
                 RoomEvent::ParticipantDisconnected(_) => {
                     return Some(CallEvent::RemoteVideoChanged);
                 }
+                RoomEvent::ActiveSpeakersChanged { .. } => return Some(CallEvent::SpeakersChanged),
                 RoomEvent::ParticipantPermissionChanged { participant, .. }
                     if participant.identity() == self.room.local_participant().identity() =>
                 {
@@ -276,8 +323,12 @@ impl Call {
 
     fn sync_publication(&self, identity: &str, publication: &RemoteTrackPublication) {
         let subscribed = self.wants_publication(identity, publication);
-        if !subscribed && let Some(RemoteTrack::Audio(track)) = publication.track() {
-            track.disable()
+        if let Some(RemoteTrack::Audio(track)) = publication.track() {
+            if subscribed {
+                track.enable();
+            } else {
+                track.disable();
+            }
         }
         // LiveKit queues each request on a separate task. With auto-subscribe
         // off, an unnecessary unsubscribe can overtake the first subscribe.
@@ -289,13 +340,17 @@ impl Call {
     fn silence_microphone(&self) {
         if let Some(microphone) = &self.microphone {
             microphone.mute();
-            if self.audio.is_recording_initialized() {
-                let _ = self.audio.stop_recording();
-            }
+        }
+        if self.audio.is_recording_initialized() {
+            let _ = self.audio.stop_recording();
         }
     }
 
-    async fn sync_microphone(&mut self, silent: bool) -> Result<(), String> {
+    async fn sync_microphone(
+        &mut self,
+        silent: bool,
+        wants_microphone: impl Fn() -> bool,
+    ) -> Result<(), String> {
         if silent {
             self.silence_microphone();
             if let Some(track) = &self.microphone {
@@ -309,25 +364,33 @@ impl Call {
             return Ok(());
         }
 
-        let local = self.room.local_participant();
-        if local.permission().is_some_and(|permission| {
-            !permission.can_publish
-                || (!permission.can_publish_sources.is_empty()
-                    && !permission
-                        .can_publish_sources
-                        .contains(&(livekit_protocol::TrackSource::Microphone as i32)))
-        }) {
+        if !microphone_allowed(&self.room) {
             return Err("В этой комнате у вас нет разрешения на микрофон.".to_owned());
         }
-        if self.audio.recording_devices().next().is_none() {
-            return Err("Windows не обнаружила доступный микрофон.".to_owned());
+        if !wants_microphone() {
+            return Err("Включение микрофона отменено.".into());
+        }
+        let local = self.room.local_participant();
+        let input = self.devices.input.as_deref();
+        if self.audio.is_recording_initialized() {
+            audio_devices::switch_input(&self.audio, input)
+        } else {
+            audio_devices::set_input(&self.audio, input)
+        }
+        .map_err(|error| error.to_string())?;
+        if let Err(error) = self.audio.start_recording() {
+            self.silence_microphone();
+            return Err(format!(
+                "Windows не смогла запустить микрофон. Проверьте выбранный вход и разрешение для классических приложений. {error}"
+            ));
         }
         if let Some(track) = &self.microphone
             && local.get_track_publication(&track.sid()).is_some()
         {
-            self.audio
-                .start_recording()
-                .map_err(|_| "Не удалось включить микрофон Windows.".to_owned())?;
+            if !wants_microphone() {
+                self.silence_microphone();
+                return Err("Включение микрофона отменено.".into());
+            }
             track.unmute();
             return Ok(());
         }
@@ -340,21 +403,20 @@ impl Call {
             source: TrackSource::Microphone,
             ..TrackPublishOptions::default()
         };
-        if local
+        if let Err(error) = local
             .publish_track(LocalTrack::Audio(track.clone()), options)
             .await
-            .is_err()
         {
             self.silence_microphone();
             self.microphone = None;
-            return Err("Не удалось подключить микрофон к комнате LiveKit.".to_owned());
+            return Err(format!("LiveKit не смог опубликовать микрофон. {error}"));
         }
-        if self.audio.start_recording().is_err() {
+        if !wants_microphone() || !microphone_allowed(&self.room) {
             self.silence_microphone();
             if local.unpublish_track(&track.sid()).await.is_ok() {
                 self.microphone = None;
             }
-            return Err("Не удалось включить микрофон Windows.".to_owned());
+            return Err("Включение микрофона отменено.".into());
         }
         track.unmute();
         Ok(())

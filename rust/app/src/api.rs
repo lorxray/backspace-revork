@@ -55,6 +55,8 @@ pub struct User {
     pub display_name: Option<String>,
     pub avatar: Option<String>,
     pub avatar_color: Option<String>,
+    pub home_instance: Option<String>,
+    pub home_user_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -241,9 +243,18 @@ impl Api {
         session: &Session,
         channel_id: &str,
     ) -> Result<VoiceToken, ApiError> {
+        self.request_voice_token(session, json!({ "channelId": channel_id }))
+            .await
+    }
+
+    pub(crate) async fn request_voice_token(
+        &self,
+        session: &Session,
+        request: serde_json::Value,
+    ) -> Result<VoiceToken, ApiError> {
         let grant: VoiceTokenResponse = read_json(
             self.authorized(session, Method::POST, ["api", "livekit", "token"])?
-                .json(&json!({ "channelId": channel_id })),
+                .json(&request),
         )
         .await?;
         if grant.token.trim().is_empty() {

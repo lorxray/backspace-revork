@@ -6,8 +6,10 @@ milestone. The native Windows crate and its fixture commands are documented in
 
 The text workflow and voice room lifecycle have been tested against a loopback
 Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two
-native participants. Actual Windows microphone and speaker checks still need a
-device test. The [sticker validator](stickers-rs/README.md) matches its recorded
+native participants. The Windows client lists inputs and outputs in its audio
+settings and reports microphone permissions and device errors in the call dock.
+Physical microphone capture and speaker playback need a manual run.
+The [sticker validator](stickers-rs/README.md) matches its recorded
 TypeScript behavior in 488 cases.
 
 Screen sharing now uses Windows Graphics Capture and publishes video and
@@ -23,3 +25,6 @@ synthetic camera track. Confirm capture with a physical camera manually.
 
 Local direct messages open from the sidebar. Tests cover user lookup,
 first-message delivery, history pagination, draft isolation, and reconnect.
+The phone button opens a call between accounts on the same server. The
+integration test covers ringing, cancellation, decline, answering, a missing
+input device during the call, and hangup on both clients.

@@ -188,7 +188,7 @@ try {
   const cargo = spawn('cargo', [
     'test', '--locked', 'isolated_server_native_',
     '--', '--ignored', '--nocapture', '--test-threads=1',
-    ...(mediaUrl ? [] : ['--skip', 'media_smoke::', '--skip', 'screen_smoke::', '--skip', 'voice_smoke::']),
+    ...(mediaUrl ? [] : ['--skip', 'dm_call_smoke::', '--skip', 'media_smoke::', '--skip', 'screen_smoke::', '--skip', 'voice_smoke::']),
   ], {
     cwd: path.join(root, 'rust/app'),
     stdio: 'inherit',

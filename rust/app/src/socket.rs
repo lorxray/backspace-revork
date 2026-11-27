@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::{
     net::TcpStream,
-    sync::watch,
+    sync::{mpsc, watch},
     time::{interval, sleep, timeout},
 };
 use tokio_tungstenite::{
@@ -16,10 +16,11 @@ use url::Url;
 
 use crate::api::{ChatMessage, Session};
 use crate::direct::DirectEvent;
+use crate::dm_call;
 use crate::ui_roster::Presence;
 
 pub(crate) enum Event {
-    Ready,
+    Ready(mpsc::Sender<dm_call::Command>),
     Reconnecting,
     AuthenticationFailed,
     Changed(ChatMessage),
@@ -28,6 +29,7 @@ pub(crate) enum Event {
         message_id: String,
     },
     Direct(DirectEvent),
+    DirectCall(dm_call::Event),
     Presence {
         user_id: String,
         status: Presence,
@@ -53,6 +55,7 @@ pub(crate) enum Restriction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct VoicePresence {
     pub(crate) channel: String,
+    pub(crate) direct: bool,
     pub(crate) muted: bool,
     pub(crate) deafened: bool,
     pub(crate) sharing: bool,
@@ -145,13 +148,15 @@ async fn update_presence(
     if *previous == next {
         return Ok(());
     }
-    let channel_changed =
-        previous.as_ref().map(|state| &state.channel) != next.as_ref().map(|state| &state.channel);
-    if channel_changed && previous.is_some() {
+    let channel_changed = previous
+        .as_ref()
+        .map(|state| (&state.channel, state.direct))
+        != next.as_ref().map(|state| (&state.channel, state.direct));
+    if channel_changed && previous.as_ref().is_some_and(|state| !state.direct) {
         send_frame(socket, json!({ "type": "voice_leave" })).await?;
     }
     if let Some(next) = &next {
-        if channel_changed {
+        if channel_changed && !next.direct {
             send_frame(
                 socket,
                 json!({ "type": "voice_join", "channelId": next.channel }),
@@ -201,6 +206,7 @@ where
 
     let mut ready = false;
     let mut presence = None;
+    let (commands, mut pending_commands) = mpsc::channel::<dm_call::Command>(16);
     let mut heartbeat = interval(Duration::from_secs(20));
     heartbeat.tick().await;
     let ready_deadline = sleep(Duration::from_secs(12));
@@ -208,6 +214,25 @@ where
     loop {
         let item = tokio::select! {
             item = socket.next() => item,
+            Some(command) = pending_commands.recv(), if ready => {
+                // Flush a pending channel leave before a DM command binds this socket
+                // to a different room. Commands remain scoped to this connection.
+                let state = control.borrow_and_update().clone();
+                if state.close {
+                    let _ = update_presence(&mut socket, &mut presence, None).await;
+                    let _ = socket.close(None).await;
+                    return Outcome::Done;
+                }
+                if update_presence(&mut socket, &mut presence, state.voice).await.is_err() {
+                    return retry(true);
+                }
+                if let Ok(json) = serde_json::to_value(command)
+                    && send_frame(&mut socket, json).await.is_err()
+                {
+                    return retry(true);
+                }
+                continue;
+            }
             changed = control.changed() => {
                 if changed.is_err() {
                     let _ = update_presence(&mut socket, &mut presence, None).await;
@@ -253,7 +278,7 @@ where
                     {
                         return retry(true);
                     }
-                    Event::Ready
+                    Event::Ready(commands.clone())
                 }
                 Ok(Frame::Error) if !ready => {
                     notify(Event::AuthenticationFailed).await;
@@ -317,11 +342,14 @@ where
                     restriction: Restriction::SpeakPermission,
                     active: muted,
                 },
-                Ok(Frame::Other) if ready => {
-                    let Ok(event) = serde_json::from_str::<DirectEvent>(&text) else {
+                Ok(Frame::Other | Frame::Error) if ready => {
+                    if let Some(event) = dm_call::Event::decode(&text) {
+                        Event::DirectCall(event)
+                    } else if let Ok(event) = serde_json::from_str::<DirectEvent>(&text) {
+                        Event::Direct(event)
+                    } else {
                         continue;
-                    };
-                    Event::Direct(event)
+                    }
                 }
                 _ => continue,
             },

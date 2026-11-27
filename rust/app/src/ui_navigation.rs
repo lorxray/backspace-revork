@@ -7,6 +7,7 @@ use livekit::prelude::TrackSource;
 use crate::{
     App, ChatKind, SharePhase,
     api::{Channel, Space},
+    dm_call,
     ui::{
         ACCENT, BORDER, DANGER, ELEVATED, ONLINE, SECONDARY, SIDEBAR, TEXT, display_name, initials,
         plain_enter, semibold, user_avatar,
@@ -53,6 +54,10 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
                     if app.voice_channel.is_some()
                         || app.voice_connecting
                         || app.voice_status.is_some()
+                        || matches!(
+                            app.dm_call,
+                            dm_call::State::Outgoing { .. } | dm_call::State::Connecting { .. }
+                        )
                     {
                         voice_panel(ui, app);
                         ui.separator();
@@ -387,13 +392,12 @@ fn account(ui: &mut Ui, app: &mut App) {
     let handle = format!("@{}", session.user.username);
     let connected = app.voice_channel.is_some() && !app.voice_connecting;
     let microphone_off = app.voice_muted || app.voice_deafened;
-    let microphone_label = if app.voice_deafened && connected {
-        "Сначала включите звук"
-    } else if microphone_off {
+    let microphone_blocker = app.microphone_blocker();
+    let microphone_label = microphone_blocker.unwrap_or(if microphone_off {
         "Включить микрофон"
     } else {
         "Выключить микрофон"
-    };
+    });
     let audio_label = if app.voice_deafened {
         "Включить звук"
     } else {
@@ -401,6 +405,7 @@ fn account(ui: &mut Ui, app: &mut App) {
     };
     let mut toggle_microphone = false;
     let mut toggle_audio = false;
+    let mut audio_settings = false;
     let mut log_out = false;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -421,13 +426,9 @@ fn account(ui: &mut Ui, app: &mut App) {
         });
         toggle_microphone = icon_control(
             ui,
-            if connected {
-                microphone_label
-            } else {
-                "Микрофон доступен в звонке"
-            },
+            microphone_label,
             Control::Microphone(microphone_off),
-            connected && app.socket_ready && !app.voice_deafened,
+            microphone_blocker.is_none(),
         )
         .clicked();
         toggle_audio = icon_control(
@@ -441,13 +442,26 @@ fn account(ui: &mut Ui, app: &mut App) {
             connected,
         )
         .clicked();
-        log_out = icon_control(ui, "Выйти из аккаунта", Control::Logout, true).clicked();
+        let settings = icon_control(ui, "Настройки", Control::Settings, true);
+        egui::Popup::menu(&settings).show(|ui| {
+            if ui.button("Настройки звука").clicked() {
+                audio_settings = true;
+                ui.close();
+            }
+            if ui.button("Выйти из аккаунта").clicked() {
+                log_out = true;
+                ui.close();
+            }
+        });
     });
     if toggle_microphone {
         app.toggle_voice_mute();
     }
     if toggle_audio {
         app.toggle_voice_deafen();
+    }
+    if audio_settings {
+        app.open_audio_devices();
     }
     if log_out {
         app.logout();
@@ -458,7 +472,8 @@ fn account(ui: &mut Ui, app: &mut App) {
 enum Control {
     Search,
     Reload,
-    Logout,
+    Settings,
+    Call,
     Microphone(bool),
     Headphones(bool),
     Camera(bool),
@@ -469,6 +484,10 @@ enum Control {
 
 fn icon_control(ui: &mut Ui, label: &str, glyph: Control, enabled: bool) -> egui::Response {
     control_button(ui, label, glyph, enabled, None)
+}
+
+pub(crate) fn direct_call_button(ui: &mut Ui, enabled: bool) -> egui::Response {
+    icon_control(ui, "Позвонить", Control::Call, enabled)
 }
 
 pub(crate) fn camera_control(
@@ -566,17 +585,19 @@ fn paint_control(ui: &Ui, center: egui::Pos2, glyph: Control, color: Color32) {
             line(vec2(1.0, -5.0), vec2(6.0, -5.0));
             line(vec2(6.0, -5.0), vec2(6.0, -0.5));
         }
-        Control::Logout => {
-            for (start, end) in [
-                (vec2(0.0, -6.0), vec2(-6.0, -6.0)),
-                (vec2(-6.0, -6.0), vec2(-6.0, 6.0)),
-                (vec2(-6.0, 6.0), vec2(0.0, 6.0)),
-                (vec2(-2.0, 0.0), vec2(7.0, 0.0)),
-                (vec2(4.0, -3.0), vec2(7.0, 0.0)),
-                (vec2(4.0, 3.0), vec2(7.0, 0.0)),
-            ] {
-                line(start, end);
+        Control::Settings => {
+            ui.painter().circle_stroke(center, 5.5, stroke);
+            ui.painter().circle_stroke(center, 2.1, stroke);
+            for index in 0..8 {
+                let angle = index as f32 * std::f32::consts::FRAC_PI_4;
+                let direction = vec2(angle.cos(), angle.sin());
+                line(direction * 5.5, direction * 8.0);
             }
+        }
+        Control::Call => {
+            arc(7.5, vec2(2.5, -2.5), 1.14, 1.86);
+            box_outline(vec2(-5.5, -2.5), vec2(4.5, 6.0), 1);
+            box_outline(vec2(3.0, 5.5), vec2(6.0, 4.5), 1);
         }
         Control::Microphone(muted) => {
             box_outline(vec2(0.0, -2.0), vec2(5.0, 9.0), 2);
@@ -745,12 +766,23 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
 
 fn voice_panel(ui: &mut Ui, app: &mut App) {
     let connected = app.voice_channel.is_some() && !app.voice_connecting;
-    if connected || app.voice_connecting {
-        let name = app
-            .voice_channel
-            .as_deref()
-            .and_then(|id| app.channels.iter().find(|channel| channel.id == id))
-            .map(|channel| channel.name.as_str());
+    let calling = matches!(
+        app.dm_call,
+        dm_call::State::Outgoing { .. } | dm_call::State::Connecting { .. }
+    );
+    if connected || app.voice_connecting || calling {
+        let name: Option<String> = if let Some(id) = app
+            .dm_call
+            .dm_channel_id()
+            .filter(|_| calling || matches!(app.dm_call, dm_call::State::Active { .. }))
+        {
+            Some(app.dm_title(id))
+        } else {
+            app.voice_channel
+                .as_deref()
+                .and_then(|id| app.channels.iter().find(|channel| channel.id == id))
+                .map(|channel| channel.name.clone())
+        };
         let mut leave = false;
         ui.horizontal(|ui| {
             let (tile, _) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::hover());
@@ -771,6 +803,8 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let title = if connected {
                     "Голосовая связь установлена"
+                } else if matches!(app.dm_call, dm_call::State::Outgoing { .. }) {
+                    "Вызов…"
                 } else {
                     "Подключение к звонку…"
                 };
@@ -783,7 +817,7 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                     .truncate(),
                 )
                 .on_hover_text(title);
-                if let Some(name) = name {
+                if let Some(name) = &name {
                     ui.add(
                         egui::Label::new(RichText::new(name).size(11.0).color(SECONDARY))
                             .truncate(),
@@ -804,11 +838,31 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
         }
     }
     if let Some(status) = &app.voice_status {
-        ui.add(egui::Label::new(RichText::new(status).color(DANGER).size(13.0)).truncate())
-            .on_hover_text(status);
+        ui.add(egui::Label::new(RichText::new(status).color(DANGER).size(13.0)).wrap());
     }
 
     if connected {
+        if let Some(hint) = app
+            .microphone_blocker()
+            .or_else(|| app.voice_muted.then_some("Микрофон выключен."))
+        {
+            ui.label(RichText::new(hint).color(SECONDARY).size(12.0));
+        } else if app.microphone_speaking() {
+            ui.label(
+                RichText::new("Микрофон передаёт звук")
+                    .color(ONLINE)
+                    .size(12.0),
+            );
+        } else {
+            ui.label(
+                RichText::new("Микрофон включён")
+                    .color(SECONDARY)
+                    .size(12.0),
+            );
+        }
+        if let Some(error) = &app.audio_error {
+            ui.label(RichText::new(error).color(DANGER).size(12.0));
+        }
         let (text, enabled) = match app.share_phase {
             SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
             SharePhase::Selecting => ("Отменить выбор", true),

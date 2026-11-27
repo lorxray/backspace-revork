@@ -3,7 +3,9 @@ use eframe::egui::{
     Frame, Key, Margin, Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, pos2, vec2,
 };
 
-use crate::{App, ChatKind, api::User, ui_assets, ui_chat, ui_login, ui_navigation, ui_roster};
+use crate::{
+    App, ChatKind, api::User, dm_call, ui_assets, ui_chat, ui_login, ui_navigation, ui_roster,
+};
 
 pub(crate) const BASE: Color32 = rgb(0x0b0b10);
 pub(crate) const SIDEBAR: Color32 = rgb(0x1a1a23);
@@ -152,6 +154,37 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
 
     if app.share_monitors.is_some() {
         share_picker(ctx, app);
+    }
+    incoming_call(ctx, app);
+}
+
+fn incoming_call(ctx: &Context, app: &mut App) {
+    let dm_call::State::Incoming { caller_name, .. } = &app.dm_call else {
+        return;
+    };
+    let dialog = egui::Modal::new(egui::Id::new("incoming-direct-call")).show(ctx, |ui| {
+        ui.set_max_width(360.0);
+        ui.heading("Входящий звонок");
+        ui.label(RichText::new(caller_name).font(semibold(17.0)));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            let decline = ui
+                .button(RichText::new("Отклонить").color(DANGER))
+                .clicked();
+            let accept = ui
+                .add_enabled(
+                    app.socket_ready,
+                    Button::new(RichText::new("Ответить").color(Color32::WHITE)).fill(ACCENT),
+                )
+                .clicked();
+            (decline, accept)
+        })
+        .inner
+    });
+    if dialog.inner.1 {
+        app.accept_dm_call();
+    } else if dialog.inner.0 || dialog.should_close() {
+        app.decline_dm_call();
     }
 }
 

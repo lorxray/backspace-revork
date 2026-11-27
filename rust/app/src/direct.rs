@@ -12,11 +12,34 @@ pub(crate) struct DirectChannel {
     pub(crate) name: Option<String>,
     pub(crate) members: Vec<User>,
     pub(crate) created_at: i64,
+    #[cfg(test)]
+    pub(crate) federated_id: Option<String>,
     /// Both a compact REST preview and the full WebSocket message decode here.
     pub(crate) last_message: Option<DirectMessage>,
 }
 
 impl DirectChannel {
+    pub(crate) fn is_local_to(&self, session: &Session) -> bool {
+        fn authority(address: &str) -> &str {
+            let address = address.trim();
+            address
+                .split_once("://")
+                .map_or(address, |(_, value)| value)
+                .trim_end_matches('/')
+        }
+        let connected = authority(session.origin.as_str());
+        let home = session.user.home_instance.as_deref().map(authority);
+        self.members.iter().all(|member| {
+            member.id == session.user.id
+                || member.home_instance.as_deref().is_none_or(|address| {
+                    let address = authority(address);
+                    address.is_empty()
+                        || address.eq_ignore_ascii_case(connected)
+                        || home.is_some_and(|home| address.eq_ignore_ascii_case(home))
+                })
+        })
+    }
+
     pub(crate) fn recency(&self) -> i64 {
         self.last_message
             .as_ref()

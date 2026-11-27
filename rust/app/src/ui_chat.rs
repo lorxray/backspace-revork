@@ -60,6 +60,8 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         && app.selected_space.is_some()
         && can_show_members(ui.ctx());
     let member_space = if show_members { 43.0 } else { 0.0 };
+    let show_call = app.chat_kind == ChatKind::Direct && current_direct(app).is_some();
+    let call_space = if show_call { 39.0 } else { 0.0 };
     let connection_space = if app.socket_ready {
         20.0
     } else if width < 385.0 {
@@ -72,7 +74,10 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.allocate_ui_with_layout(
-                vec2((width - member_space - connection_space).max(0.0), 48.0),
+                vec2(
+                    (width - member_space - call_space - connection_space).max(0.0),
+                    48.0,
+                ),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
@@ -96,6 +101,12 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if show_call
+                    && crate::ui_navigation::direct_call_button(ui, app.can_start_dm_call())
+                        .clicked()
+                {
+                    app.start_dm_call();
+                }
                 if show_members {
                     if members_button(ui, app.members_open) {
                         app.members_open = !app.members_open;
