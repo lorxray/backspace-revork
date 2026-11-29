@@ -1,6 +1,6 @@
 use eframe::egui::{
     self, Align2, Button, Color32, Context, Event, FontData, FontDefinitions, FontFamily, FontId,
-    Frame, Key, Margin, Rect, RichText, ScrollArea, Sense, Stroke, TextStyle, Ui, pos2, vec2,
+    Frame, Key, Margin, Rect, RichText, Sense, Stroke, TextStyle, Ui, pos2, vec2,
 };
 
 use crate::{
@@ -115,6 +115,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         .show(ctx, |ui| ui_navigation::render(ui, app));
 
     let voice_page = app.viewing_voice && app.voice_channel.is_some();
+    let friends_page = app.chat_kind == ChatKind::Direct && app.selected_channel.is_none();
     let content_fill = if voice_page { VOICE } else { CHAT };
     if app.preferences.members
         && can_show_members(ctx)
@@ -151,6 +152,8 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 .x_range();
             if voice_page {
                 ui_voice::header(ui, app);
+            } else if friends_page {
+                crate::ui_friends::header(ui, app);
             } else {
                 ui_chat::header(ui, app);
             }
@@ -174,14 +177,14 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 video_view(ui, app);
             } else if voice_page {
                 ui_voice::participants(ui, app);
+            } else if friends_page {
+                crate::ui_friends::body(ui, app);
             } else {
                 ui_chat::history(ui, app);
             }
         });
 
-    if app.share_monitors.is_some() {
-        share_picker(ctx, app);
-    }
+    crate::ui_share::render(ctx, app);
     incoming_call(ctx, app);
 }
 
@@ -357,6 +360,12 @@ fn voice_settings_and_vibe_dialogs_fit_the_client_at_larger_zoom() {
                 screen.contains_rect(panel),
                 "{panel:?} overflows {screen:?} at {zoom}, settings={settings}, link={link_tab}"
             );
+            if height >= 800.0 && !settings && !link_tab {
+                assert!(
+                    panel.height() >= 550.0,
+                    "the GIF gallery is too short: {panel:?}"
+                );
+            }
         }
     }
 }
@@ -471,52 +480,6 @@ pub(crate) fn paint_avatar_texture(ui: &Ui, texture: &egui::TextureHandle, rect:
         .paint_at(ui, rect);
 }
 
-fn share_picker(ctx: &Context, app: &mut App) {
-    let mut window = false;
-    let mut monitor = None;
-    let modal = egui::Modal::new(egui::Id::new("screen-source")).show(ctx, |ui| {
-        ui.set_max_width(420.0);
-        ui.heading("Демонстрация экрана");
-        if ui.button("Открыть выбор Windows без звука").clicked() {
-            window = true;
-        }
-        if let Some(monitors) = &app.share_monitors
-            && !monitors.is_empty()
-        {
-            ui.separator();
-            let audio_allowed = app.can_share_screen(true);
-            ui.add_enabled(
-                audio_allowed,
-                egui::Checkbox::new(&mut app.share_system_audio, "Передавать системный звук"),
-            );
-            if app.share_system_audio {
-                ui.label("Будет слышен звук всех приложений, кроме Backspace.");
-            }
-            ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                for (index, item) in monitors.iter().enumerate() {
-                    if ui
-                        .add_enabled(
-                            !app.share_system_audio || audio_allowed,
-                            Button::new(item.label()),
-                        )
-                        .clicked()
-                    {
-                        monitor = Some(index);
-                    }
-                }
-            });
-        }
-        ui.button("Отмена").clicked()
-    });
-    if modal.inner || modal.should_close() {
-        app.share_monitors = None;
-    } else if window {
-        app.choose_window();
-    } else if let Some(monitor) = monitor {
-        app.choose_monitor(monitor);
-    }
-}
-
 fn video_view(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
         let offer = app
@@ -539,7 +502,27 @@ fn video_view(ui: &mut Ui, app: &mut App) {
         return;
     }
     let Some(view) = &mut app.video_view else {
-        ui.spinner();
+        ui.vertical_centered(|ui| {
+            ui.add_space(ui.available_height() * 0.24);
+            let elapsed = app
+                .video_requested_at
+                .map_or(std::time::Duration::ZERO, |started| started.elapsed());
+            let deadline = std::time::Duration::from_secs(7);
+            let text = if elapsed < deadline {
+                ui.spinner();
+                ui.ctx().request_repaint_after(deadline - elapsed);
+                "Ожидаем видеопоток…"
+            } else if app
+                .video_offers
+                .iter()
+                .any(|offer| Some(&offer.target) == app.watched_video.as_ref())
+            {
+                "Видеопоток пока не поступил"
+            } else {
+                "Источник трансляции сейчас недоступен"
+            };
+            ui.label(RichText::new(text).color(SECONDARY));
+        });
         return;
     };
     let Some(frame) = view.receiver.frame() else {

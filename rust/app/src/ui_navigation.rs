@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use chrono::{Datelike, Local, TimeZone};
 use eframe::egui::{
     self, Align, Align2, Atom, Button, Color32, FontId, Frame, Layout, Margin, Rect, RichText,
     ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType, pos2,
@@ -118,7 +119,7 @@ fn rail(ui: &mut Ui, app: &mut App, width: f32) {
             .clicked()
                 && !direct
             {
-                app.show_direct();
+                app.show_friends();
             }
 
             if !app.spaces.is_empty() {
@@ -1007,7 +1008,7 @@ fn direct_header(ui: &mut Ui, app: &mut App) {
                     [(ui.available_width() - 34.0).max(0.0), 29.0],
                     TextEdit::singleline(&mut app.direct.query)
                         .id(id)
-                        .hint_text("Найти пользователя")
+                        .hint_text("Найти или начать беседу")
                         .margin(Margin::symmetric(8, 4)),
                 );
                 if edit.changed() {
@@ -1025,6 +1026,32 @@ fn direct_header(ui: &mut Ui, app: &mut App) {
     );
 }
 fn direct_sidebar(ui: &mut Ui, app: &mut App) {
+    let friends = app.selected_channel.is_none();
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    if friends || response.hovered() || response.has_focus() {
+        ui.painter().rect_filled(rect, 6, ui_style::ELEVATED);
+    }
+    let center = rect.left_center() + vec2(18.0, 0.0);
+    let color = if friends { TEXT } else { SECONDARY };
+    ui.painter()
+        .circle_filled(center - vec2(0.0, 5.0), 3.5, color);
+    ui.painter().rect_filled(
+        Rect::from_center_size(center + vec2(0.0, 4.0), vec2(14.0, 6.0)),
+        3,
+        color,
+    );
+    ui.painter().text(
+        rect.left_center() + vec2(39.0, 0.0),
+        Align2::LEFT_CENTER,
+        "Друзья",
+        semibold(16.0),
+        color,
+    );
+    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, friends, "Друзья"));
+    if response.clicked() {
+        app.show_friends();
+    }
+    ui.add_space(8.0);
     if app.direct.searching {
         ui.horizontal(|ui| {
             ui.spinner();
@@ -1038,7 +1065,7 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         let name = format!("{} · @{}", display_name(user), user.username);
         let response = ui
             .push_id((&user.id, "direct-user"), |ui| {
-                profile_row(ui, app, Some(user), &name, false, !app.direct.opening)
+                profile_row(ui, app, Some(user), &name, None, false, !app.direct.opening)
             })
             .inner;
         if response.clicked() {
@@ -1057,7 +1084,11 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        section_label(ui, "ЛИЧНЫЕ СООБЩЕНИЯ");
+        ui.label(
+            RichText::new("Личные сообщения")
+                .font(semibold(12.0))
+                .color(SECONDARY),
+        );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if app.direct.loading {
                 ui.spinner();
@@ -1083,7 +1114,15 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         let active = app.selected_channel.as_deref() == Some(&dialog.id);
         let response = ui
             .push_id((&dialog.id, "direct-dialog"), |ui| {
-                profile_row(ui, app, partner, &name, active, true)
+                profile_row(
+                    ui,
+                    app,
+                    partner,
+                    &name,
+                    dialog.last_message.as_ref(),
+                    active,
+                    true,
+                )
             })
             .inner;
         if response.clicked() && !active {
@@ -1100,6 +1139,7 @@ fn profile_row(
     app: &App,
     profile: Option<&User>,
     title: &str,
+    preview: Option<&crate::direct::DirectMessage>,
     selected: bool,
     enabled: bool,
 ) -> egui::Response {
@@ -1107,7 +1147,10 @@ fn profile_row(
         return nav_item(ui, title, selected, enabled);
     };
     let (row, response) = ui.allocate_exact_size(
-        vec2(ui.available_width(), 36.0),
+        vec2(
+            ui.available_width(),
+            if app.preferences.compact { 43.0 } else { 50.0 },
+        ),
         if enabled {
             Sense::click()
         } else {
@@ -1117,16 +1160,74 @@ fn profile_row(
     if selected || (enabled && response.hovered()) || response.has_focus() {
         ui.painter().rect_filled(row, 6, ELEVATED);
     }
-    let mut content = ui.new_child(
-        UiBuilder::new()
-            .max_rect(row.shrink2(vec2(8.0, 0.0)))
-            .layout(Layout::left_to_right(Align::Center)),
+    let avatar = Rect::from_center_size(row.left_center() + vec2(26.0, 0.0), vec2(34.0, 34.0));
+    user_avatar(
+        &mut ui.new_child(UiBuilder::new().max_rect(avatar)),
+        app,
+        profile,
+        34.0,
     );
-    user_avatar(&mut content, app, profile, 28.0);
-    content.add(
-        egui::Label::new(RichText::new(title).color(if selected { TEXT } else { SECONDARY }))
-            .truncate(),
+    let status = app
+        .direct
+        .social
+        .list
+        .friends
+        .iter()
+        .find(|user| user.id == profile.id)
+        .unwrap_or(profile);
+    let dot = avatar.right_bottom() - vec2(4.0, 4.0);
+    ui.painter().circle_filled(dot, 6.0, SIDEBAR);
+    ui.painter()
+        .circle_filled(dot, 3.5, crate::social::presence(status).color());
+    let left = avatar.right() + 10.0;
+    let label = Rect::from_min_max(pos2(left, row.top()), row.right_bottom() - vec2(9.0, 0.0));
+    let text_color = if selected || response.hovered() {
+        TEXT
+    } else {
+        SECONDARY
+    };
+    let painter = ui.painter().with_clip_rect(label);
+    let mut time_space = 0.0;
+    if let Some(message) = preview
+        && row.width() >= 216.0
+        && let Some(time) = Local.timestamp_millis_opt(message.created_at).single()
+    {
+        let date = if time.date_naive() == Local::now().date_naive() {
+            time.format("%H:%M").to_string()
+        } else {
+            format!("{}.{:02}", time.day(), time.month())
+        };
+        let date = painter.layout_no_wrap(date, FontId::proportional(11.0), ui_style::MUTED);
+        time_space = date.size().x + 9.0;
+        painter.galley(
+            label.right_center() - vec2(date.size().x, 17.0),
+            date,
+            ui_style::MUTED,
+        );
+    }
+    let title_rect = Rect::from_min_max(label.min, label.max - vec2(time_space, 0.0));
+    let title_font = if selected {
+        semibold(15.0)
+    } else {
+        FontId::proportional(15.0)
+    };
+    painter.with_clip_rect(title_rect).text(
+        label.left_center() - vec2(0.0, if preview.is_some() { 9.0 } else { 0.0 }),
+        Align2::LEFT_CENTER,
+        title,
+        title_font,
+        text_color,
     );
+    if let Some(preview) = preview {
+        let line = preview.display_content().lines().next().unwrap_or_default();
+        painter.text(
+            label.left_center() + vec2(0.0, 10.0),
+            Align2::LEFT_CENTER,
+            line,
+            FontId::proportional(12.0),
+            ui_style::MUTED,
+        );
+    }
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, title));
     response.on_hover_text(title)
 }
@@ -1245,7 +1346,7 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                         let kind = if offer.target.source == TrackSource::Camera {
                             "Камера"
                         } else {
-                            "Экран"
+                            "Смотреть стрим"
                         };
                         let label = format!("{kind} · {}", offer.name);
                         if nav_item(ui, &label, selected, true).clicked() {
@@ -1330,10 +1431,6 @@ pub(crate) fn voice_glyph(ui: &Ui, at: egui::Pos2) {
 
 pub(crate) fn voice_mute_glyph(ui: &Ui, at: egui::Pos2, color: Color32) {
     paint_control(ui, at, Control::Microphone(true), color);
-}
-
-fn section_label(ui: &mut Ui, label: &str) {
-    ui.label(RichText::new(label).size(12.0).color(SECONDARY).strong());
 }
 
 fn nav_item(ui: &mut Ui, title: &str, selected: bool, enabled: bool) -> egui::Response {

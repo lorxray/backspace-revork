@@ -37,17 +37,18 @@ call panel shows microphone permission and device errors. The channel sidebar
 shows participants and their uploaded avatars even before you join a voice
 channel. The chat icon in the voice channel row opens its text chat.
 
-In a voice channel, select **Демонстрация экрана** to share a monitor or use
-the Windows picker to share a window. System audio is optional when choosing a
-monitor in Backspace. It uses Windows application loopback capture and excludes
-Backspace's own playback. Select a participant's available share to watch it.
-Stopping the share or leaving the voice channel stops capture.
+In a voice channel, select **Демонстрация экрана**. Choose a monitor or window,
+preview it, and use **Настройки трансляции** to select resolution, frame rate,
+codec and bitrate before starting. System audio is available with monitor capture.
+It uses Windows application loopback capture and excludes Backspace's own playback.
+Use **Смотреть стрим** on the participant's tile or in the call dock. Stopping
+the share or leaving the voice channel stops capture.
 
 Choose a camera from the call panel to broadcast through LiveKit. In
 **Видео участников**, select a camera or screen to view it.
 
-Open **Личные сообщения** to find an account on the current server, start a
-conversation, or return to an existing one. Direct chat uses the same message
+Open **Личные сообщения** to see friends, manage requests, find an account on the
+current server, or return to a recent conversation. Direct chat uses the same message
 composer and history navigation as text channels. Use the phone button in
 the chat header to call another account on the same server.
 Use **GIF** in the composer to search through a server that has Klipy enabled

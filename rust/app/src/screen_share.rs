@@ -1,6 +1,7 @@
 use std::{borrow::Cow, sync::Arc, time::Duration};
 
 use livekit::{
+    options::{VideoCodec, VideoEncoding},
     prelude::{
         ConnectionState, DataPacket, LocalAudioTrack, LocalTrack, LocalVideoTrack, Room,
         TrackPublishOptions, TrackSource,
@@ -23,6 +24,27 @@ use crate::{
 const SHARE_TIMEOUT: Duration = Duration::from_secs(8);
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 pub(crate) const MAX_VIDEO_PIXELS: u32 = 4096 * 2160;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Config {
+    pub(crate) resolution: u32,
+    pub(crate) fps: u16,
+    pub(crate) text: bool,
+    pub(crate) codec: VideoCodec,
+    pub(crate) bitrate: Option<u16>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            resolution: 1080,
+            fps: 30,
+            text: true,
+            codec: VideoCodec::VP9,
+            bitrate: None,
+        }
+    }
+}
 
 /// Owns the local tracks so every exit path stops sending before cleanup.
 struct Tracks {
@@ -83,6 +105,7 @@ pub(crate) fn video_frame(
     height: u32,
     bgra: &[u8],
     timestamp_us: i64,
+    resolution: u32,
 ) -> Option<VideoFrame<I420Buffer>> {
     if width == 0
         || height == 0
@@ -109,12 +132,17 @@ pub(crate) fn video_frame(
         width as i32,
         height as i32,
     );
-    let pixels = width * height;
-    if pixels > MAX_VIDEO_PIXELS {
-        let scale = (f64::from(MAX_VIDEO_PIXELS) / f64::from(pixels)).sqrt();
-        let scaled_width = (f64::from(width) * scale).floor() as i32;
-        let scaled_height = (f64::from(height) * scale).floor() as i32;
-        buffer = buffer.scale(scaled_width.max(1), scaled_height.max(1));
+    let pixels_scale = (f64::from(MAX_VIDEO_PIXELS) / f64::from(width * height)).sqrt();
+    let resolution_scale = if resolution == 0 {
+        1.0
+    } else {
+        f64::from(resolution) / f64::from(width.min(height))
+    };
+    let scale = pixels_scale.min(resolution_scale);
+    if scale < 1.0 {
+        let scaled_width = ((f64::from(width) * scale).floor() as i32 & !1).max(2);
+        let scaled_height = ((f64::from(height) * scale).floor() as i32 & !1).max(2);
+        buffer = buffer.scale(scaled_width, scaled_height);
     }
     Some(VideoFrame {
         rotation: VideoRotation::VideoRotation0,
@@ -127,6 +155,7 @@ pub(crate) fn video_frame(
 pub(crate) fn video_track(
     width: u32,
     height: u32,
+    config: Config,
 ) -> (NativeVideoSource, LocalVideoTrack, TrackPublishOptions) {
     let source = NativeVideoSource::new(VideoResolution { width, height }, true);
     let track =
@@ -134,6 +163,22 @@ pub(crate) fn video_track(
     let options = TrackPublishOptions {
         source: TrackSource::Screenshare,
         stream: "screen-share".into(),
+        video_codec: config.codec,
+        degradation_preference: Some(if config.text {
+            livekit::options::DegradationPreference::MaintainResolution
+        } else {
+            livekit::options::DegradationPreference::MaintainFramerate
+        }),
+        video_encoding: Some(VideoEncoding {
+            max_framerate: f64::from(config.fps),
+            max_bitrate: config.bitrate.map_or_else(
+                || {
+                    (u64::from(width) * u64::from(height) * u64::from(config.fps) / 12)
+                        .clamp(600_000, 25_000_000)
+                },
+                |mbps| u64::from(mbps) * 1_000_000,
+            ),
+        }),
         ..TrackPublishOptions::default()
     };
     (source, track, options)
@@ -143,6 +188,7 @@ pub(crate) async fn run(
     room: Arc<Room>,
     selection: ScreenSelection,
     include_audio: bool,
+    config: Config,
     mut stop: oneshot::Receiver<()>,
     active: impl AsyncFnOnce(),
 ) -> Result<(), String> {
@@ -165,6 +211,7 @@ pub(crate) async fn run(
         &mut tracks,
         selection,
         include_audio,
+        config,
         &mut stop,
         async || {
             started = true;
@@ -190,10 +237,13 @@ async fn share(
     tracks: &mut Tracks,
     selection: ScreenSelection,
     include_audio: bool,
+    config: Config,
     stop: &mut oneshot::Receiver<()>,
     active: impl AsyncFnOnce(),
 ) -> Result<(), String> {
-    let mut capture = selection.start().map_err(|error| error.to_string())?;
+    let mut capture = selection
+        .start(config.fps)
+        .map_err(|error| error.to_string())?;
     let first = tokio::select! {
         biased;
         _ = &mut *stop => return Ok(()),
@@ -203,7 +253,8 @@ async fn share(
         }
     };
     let Some(first) = first else { return Ok(()) };
-    let Some(first) = video_frame(first.width, first.height, &first.bgra, 0) else {
+    let Some(first) = video_frame(first.width, first.height, &first.bgra, 0, config.resolution)
+    else {
         return Err("Размер изображения выбранного источника не поддерживается.".into());
     };
     let loopback = if include_audio {
@@ -219,7 +270,8 @@ async fn share(
     } else {
         None
     };
-    let (video_source, video, options) = video_track(first.buffer.width(), first.buffer.height());
+    let (video_source, video, options) =
+        video_track(first.buffer.width(), first.buffer.height(), config);
     video.mute();
     tracks.video = Some(video.clone());
     let local = tracks.room.local_participant();
@@ -309,7 +361,7 @@ async fn share(
                 if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
                     return Ok(());
                 }
-                if let Some(frame) = video_frame(frame.width, frame.height, &frame.bgra, 0) {
+                if let Some(frame) = video_frame(frame.width, frame.height, &frame.bgra, 0, config.resolution) {
                     video_source.capture_frame(&frame);
                 }
             }

@@ -47,6 +47,7 @@ pub(crate) enum Event {
         identity: String,
         watching: bool,
     },
+    StreamEnded(String),
     Ended(Option<String>),
 }
 
@@ -193,7 +194,12 @@ pub(crate) async fn run<F, Response>(
             event = call.next_event() => {
                 let event = match event {
                     Some(CallEvent::Reconnecting) => Event::Reconnecting,
-                    Some(CallEvent::Reconnected) => Event::Reconnected,
+                    Some(CallEvent::Reconnected) => {
+                        if !notify(Event::Reconnected).await {
+                            break None;
+                        }
+                        Event::Videos { offers: call.video_offers(), current: call.current_video() }
+                    }
                     Some(CallEvent::RemoteVideoChanged) => Event::Videos {
                         offers: call.video_offers(),
                         current: call.current_video(),
@@ -201,6 +207,7 @@ pub(crate) async fn run<F, Response>(
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
                     Some(CallEvent::SpeakersChanged) => Event::SpeakersChanged,
                     Some(CallEvent::StreamWatcher { identity, watching }) => Event::StreamWatcher { identity, watching },
+                    Some(CallEvent::StreamEnded(identity)) => Event::StreamEnded(identity),
                     Some(CallEvent::MicrophoneFailed(problem)) => {
                         let requested = applied;
                         let _ = call.set_muted(true, || false).await;

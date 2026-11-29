@@ -36,6 +36,7 @@ pub(crate) enum CallEvent {
     PublishPermissionsChanged,
     MicrophoneFailed(String),
     StreamWatcher { identity: String, watching: bool },
+    StreamEnded(String),
 }
 
 #[derive(PartialEq, Eq)]
@@ -186,10 +187,11 @@ impl Call {
             }
             let publications = participant.track_publications();
             for source in [TrackSource::Screenshare, TrackSource::Camera] {
-                if publications
-                    .values()
-                    .any(|publication| publication.source() == source && !publication.is_muted())
-                {
+                if publications.values().any(|publication| {
+                    publication.kind() == TrackKind::Video
+                        && publication.source() == source
+                        && (source == TrackSource::Screenshare || !publication.is_muted())
+                }) {
                     offers.push(VideoOffer {
                         name: name.clone(),
                         target: VideoTarget {
@@ -337,6 +339,9 @@ impl Call {
                     } else {
                         track.disable();
                     }
+                    if publication.source() == TrackSource::ScreenshareAudio {
+                        return Some(CallEvent::RemoteVideoChanged);
+                    }
                 }
                 RoomEvent::TrackSubscribed { publication, .. }
                 | RoomEvent::TrackUnsubscribed { publication, .. }
@@ -359,6 +364,16 @@ impl Call {
                     participant: Some(participant),
                     ..
                 } => {
+                    if payload.len() <= 1024
+                        && serde_json::from_slice::<serde_json::Value>(&payload)
+                            .ok()
+                            .is_some_and(|packet| {
+                                packet.get("type").and_then(|kind| kind.as_str())
+                                    == Some("stream_stop")
+                            })
+                    {
+                        return Some(CallEvent::StreamEnded(participant.identity().to_string()));
+                    }
                     if let Some(watching) = self.watcher_ping(&payload) {
                         return Some(CallEvent::StreamWatcher {
                             identity: participant.identity().to_string(),

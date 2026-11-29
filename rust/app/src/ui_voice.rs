@@ -237,7 +237,18 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
 }
 
 fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<VideoTarget> {
-    let (rect, _) = ui.allocate_exact_size(vec2(width, (width * 0.56).max(88.0)), Sense::hover());
+    let stream = person
+        .offers
+        .iter()
+        .find(|offer| offer.source == TrackSource::Screenshare);
+    let (rect, response) = ui.allocate_exact_size(
+        vec2(width, (width * 0.56).max(88.0)),
+        if stream.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     let fill = if person.offers.is_empty() {
         TILE
     } else {
@@ -247,6 +258,89 @@ fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<Vide
     if person.speaking {
         ui.painter()
             .rect_stroke(rect, 12, Stroke::new(1.5_f32, ONLINE), StrokeKind::Inside);
+    }
+    if let Some(stream) = stream {
+        response.widget_info(|| {
+            eframe::egui::WidgetInfo::labeled(
+                eframe::egui::WidgetType::Button,
+                true,
+                format!("Смотреть стрим · {}", person.name),
+            )
+        });
+        let callout =
+            Rect::from_center_size(rect.center(), vec2(rect.width().min(172.0) - 10.0, 36.0));
+        ui.painter().rect_filled(
+            callout,
+            9,
+            if response.hovered() || response.has_focus() {
+                crate::ui::ACCENT
+            } else {
+                crate::ui_style::CARD
+            },
+        );
+        ui.painter().with_clip_rect(callout).text(
+            callout.center(),
+            Align2::CENTER_CENTER,
+            if callout.width() < 110.0 {
+                "Смотреть"
+            } else {
+                "Смотреть стрим"
+            },
+            semibold(13.0),
+            TEXT,
+        );
+        let live = Rect::from_min_size(rect.min + vec2(10.0, 8.0), vec2(43.0, 20.0));
+        ui.painter().rect_filled(live, 6, DANGER);
+        ui.painter().text(
+            live.center(),
+            Align2::CENTER_CENTER,
+            "LIVE",
+            semibold(11.0),
+            crate::ui_style::PANEL,
+        );
+        let label = Rect::from_min_max(
+            pos2(rect.left() + 10.0, rect.bottom() - 27.0),
+            rect.max - vec2(10.0, 3.0),
+        );
+        ui.painter().with_clip_rect(label).text(
+            label.left_center(),
+            Align2::LEFT_CENTER,
+            &person.name,
+            semibold(13.0),
+            TEXT,
+        );
+        if let Some(camera) = person
+            .offers
+            .iter()
+            .find(|offer| offer.source == TrackSource::Camera)
+        {
+            let bounds =
+                Rect::from_center_size(rect.right_top() + vec2(-37.0, 16.0), vec2(56.0, 22.0));
+            let camera_button = ui.interact(bounds, response.id.with("camera"), Sense::click());
+            ui.painter().rect_filled(
+                bounds,
+                5,
+                if camera_button.hovered() {
+                    crate::ui_style::CARD
+                } else {
+                    TILE
+                },
+            );
+            ui.painter().text(
+                bounds.center(),
+                Align2::CENTER_CENTER,
+                "Камера",
+                semibold(11.0),
+                TEXT,
+            );
+            camera_button.widget_info(|| {
+                eframe::egui::WidgetInfo::labeled(eframe::egui::WidgetType::Button, true, "Камера")
+            });
+            if camera_button.clicked() {
+                return Some(camera.clone());
+            }
+        }
+        return response.clicked().then(|| stream.clone());
     }
     let size = (rect.height() * 0.37).clamp(30.0, 58.0);
     let icon = Rect::from_center_size(rect.center() - vec2(0.0, 3.0), vec2(size, size));

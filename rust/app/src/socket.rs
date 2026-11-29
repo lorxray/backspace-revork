@@ -35,6 +35,7 @@ pub(crate) enum Event {
         message_id: String,
     },
     Direct(DirectEvent),
+    SocialChanged,
     DirectCall(dm_call::Event),
     Presence {
         user_id: String,
@@ -131,6 +132,15 @@ enum Frame {
     UserUpdated {
         user: User,
     },
+    #[serde(
+        rename = "friend_request_received",
+        alias = "friend_request_sent",
+        alias = "friend_request_accepted",
+        alias = "friend_request_declined",
+        alias = "friend_request_cancelled",
+        alias = "friend_removed"
+    )]
+    SocialChanged,
     #[serde(rename_all = "camelCase")]
     ChannelUpdated {
         space_id: String,
@@ -380,6 +390,7 @@ where
                     Event::Presence { user_id, status }
                 }
                 Ok(Frame::UserUpdated { user }) if ready => Event::UserUpdated(user),
+                Ok(Frame::SocialChanged) if ready => Event::SocialChanged,
                 Ok(Frame::ChannelUpdated { space_id, channel }) if ready => Event::ChannelUpdated {
                     space: space_id,
                     channel,

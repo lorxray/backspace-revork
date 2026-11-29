@@ -53,14 +53,17 @@ use windows::{
         },
         UI::{
             Shell::IInitializeWithWindow,
-            WindowsAndMessaging::{EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY},
+            WindowsAndMessaging::{
+                EDD_GET_DEVICE_INTERFACE_NAME, EnumWindows, GWL_EXSTYLE, GetWindowLongW,
+                GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+                MONITORINFOF_PRIMARY, WS_EX_TOOLWINDOW,
+            },
         },
     },
     core::{BOOL, Error as WindowsError, HRESULT, Interface, PCWSTR, factory},
 };
 use windows_future::AsyncOperationCompletedHandler;
 
-const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / 30);
 const FRAME_BUFFER_COUNT: i32 = 2;
 const FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 
@@ -76,6 +79,8 @@ pub(crate) enum ScreenCaptureError {
     Unsupported,
     #[error("Конфигурация мониторов изменилась. Выберите монитор ещё раз")]
     MonitorChanged,
+    #[error("Окно закрылось или изменилось. Выберите окно ещё раз")]
+    WindowChanged,
     #[error("Windows вернула кадр с неподдерживаемым форматом или размером")]
     InvalidFrame,
     #[error("Поток захвата экрана остановился неожиданно")]
@@ -86,6 +91,7 @@ pub(crate) enum ScreenCaptureError {
     Windows(#[from] WindowsError),
 }
 
+#[derive(Clone)]
 pub(crate) struct ScreenSelection {
     item: GraphicsCaptureItem,
     monitor: bool,
@@ -150,6 +156,78 @@ pub(crate) struct Monitor {
     handle: isize,
     identity: MonitorIdentity,
     label: String,
+}
+
+pub(crate) struct Window {
+    handle: isize,
+    process: u32,
+    pub(crate) title: String,
+}
+
+pub(crate) fn windows() -> Result<Vec<Window>> {
+    let mut list: Vec<Window> = Vec::new();
+    // SAFETY: EnumWindows calls the callback synchronously with this live vector.
+    unsafe {
+        EnumWindows(
+            Some(collect_window),
+            LPARAM((&mut list as *mut Vec<Window>) as isize),
+        )?
+    };
+    list.sort_by_cached_key(|window| window.title.to_lowercase());
+    Ok(list)
+}
+
+fn window_identity(hwnd: HWND) -> Option<(u32, String)> {
+    let mut title = [0_u16; 512];
+    let mut pid = 0;
+    // SAFETY: These APIs validate HWND and write into the fixed local buffer and PID.
+    let length = unsafe {
+        if !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0) != 0
+            || GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
+        {
+            return None;
+        }
+        GetWindowTextW(hwnd, &mut title)
+    };
+    (length > 0).then(|| (pid, String::from_utf16_lossy(&title[..length as usize])))
+}
+
+unsafe extern "system" fn collect_window(hwnd: HWND, state: LPARAM) -> BOOL {
+    if let Some((process, title)) = window_identity(hwnd) {
+        // SAFETY: Only windows() registers this callback, with a live Vec<Window>.
+        unsafe {
+            (&mut *(state.0 as *mut Vec<Window>)).push(Window {
+                handle: hwnd.0 as isize,
+                process,
+                title,
+            })
+        };
+    }
+    true.into()
+}
+
+impl Window {
+    pub(crate) fn select(&self) -> Result<ScreenSelection> {
+        let _apartment = Apartment::new(RO_INIT_SINGLETHREADED)?;
+        check_support()?;
+        let hwnd = HWND(self.handle as _);
+        let verify = || {
+            window_identity(hwnd)
+                .filter(|(pid, title)| *pid == self.process && title == &self.title)
+                .ok_or(ScreenCaptureError::WindowChanged)
+        };
+        verify()?;
+        let interop = factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()?;
+        // SAFETY: The HWND was revalidated against the window the user selected.
+        let item = unsafe { interop.CreateForWindow(hwnd)? };
+        verify()?;
+        Ok(ScreenSelection {
+            item,
+            monitor: false,
+        })
+    }
 }
 
 #[derive(PartialEq)]
@@ -363,7 +441,7 @@ impl ScreenSelection {
         self.monitor
     }
 
-    pub(crate) fn start(self) -> Result<ScreenCapture> {
+    pub(crate) fn start(self, fps: u16) -> Result<ScreenCapture> {
         let (frame_tx, frames) = mpsc::channel(1);
         let (finish_tx, finished) = oneshot::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -373,7 +451,12 @@ impl ScreenSelection {
             .spawn(move || {
                 let result = (|| {
                     let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
-                    capture(self.item, &cancelled, frame_tx)
+                    capture(
+                        self.item,
+                        &cancelled,
+                        frame_tx,
+                        Duration::from_nanos(1_000_000_000 / u64::from(fps.clamp(1, 60))),
+                    )
                 })();
                 let _ = finish_tx.send(result);
             })?
@@ -430,6 +513,7 @@ fn capture(
     item: GraphicsCaptureItem,
     stop: &AtomicBool,
     frames: mpsc::Sender<ScreenFrame>,
+    interval: Duration,
 ) -> Result<()> {
     let (device, context, rt_device) = create_device()?;
     let mut size = item.Size()?;
@@ -488,7 +572,7 @@ fn capture(
                 }
             }
         }
-        thread::park_timeout(FRAME_TIME.saturating_sub(started.elapsed()));
+        thread::park_timeout(interval.saturating_sub(started.elapsed()));
     }
     Ok(())
 }
@@ -647,7 +731,7 @@ mod tests {
             monitor: false,
         };
         assert!(!selection.is_monitor());
-        let mut capture = selection.start()?;
+        let mut capture = selection.start(30)?;
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_time()
             .build()?;

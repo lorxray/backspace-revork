@@ -2,7 +2,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Align, Color32, Context, Frame, Id, Layout, Margin, Rect, RichText, ScrollArea, Sense,
-    Stroke, TextEdit, Ui, WidgetInfo, WidgetType, pos2, vec2,
+    Stroke, TextEdit, Ui, UiBuilder, WidgetInfo, WidgetType, pos2, vec2,
 };
 use url::Url;
 
@@ -21,8 +21,10 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         .frame(ui_style::modal_frame(ctx))
         .show(ctx, |ui| {
             let size = ctx.content_rect().size();
-            ui.set_width((size.x - 52.0).clamp(220.0, 524.0));
+            let width = (size.x - 58.0).clamp(220.0, 690.0);
+            ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 9.0;
+            let top = ui.cursor().top();
             ui.horizontal(|ui| {
                 ui.label(RichText::new("Задать вайб").font(semibold(22.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -36,26 +38,32 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                     .clicked();
                 });
             });
+            let description = "Выберите GIF для голосового канала. \
+                               Карточка видна, пока вы подключены к этому войсу.";
+            ui.label(RichText::new(description).size(15.0).color(SECONDARY));
+            ui.allocate_ui_with_layout(
+                vec2(width, 36.0),
+                Layout::left_to_right(Align::Center),
+                |ui| {
+                    if ui_style::tab(ui, "Выбор GIF", !app.gif_picker.link_tab).clicked() {
+                        app.gif_picker.link_tab = false;
+                    }
+                    if ui_style::tab(ui, "Вставить ссылку", app.gif_picker.link_tab).clicked()
+                    {
+                        app.gif_picker.link_tab = true;
+                    }
+                },
+            );
+            let available_height = (size.y - 56.0 - (ui.cursor().top() - top)).clamp(50.0, 610.0);
+            let (body, _) = ui.allocate_exact_size(vec2(width, available_height), Sense::hover());
+            let mut content = ui.new_child(UiBuilder::new().id_salt("vibe-body").max_rect(body));
+            content.set_clip_rect(body.intersect(ui.clip_rect()));
             ScrollArea::vertical()
-                .id_salt("vibe-dialog-body")
-                .max_height((size.y - 96.0).max(65.0))
-                .show(ui, |ui| {
-                    let description = "Выберите GIF для голосового канала. \
-                                       Карточка видна, пока вы подключены к этому войсу.";
-                    ui.label(RichText::new(description).size(15.0).color(SECONDARY));
-                    ui.add_space(2.0);
-                    ui.horizontal(|ui| {
-                        if ui_style::tab(ui, "Выбор GIF", !app.gif_picker.link_tab).clicked() {
-                            app.gif_picker.link_tab = false;
-                        }
-                        if ui_style::tab(ui, "Вставить ссылку", app.gif_picker.link_tab).clicked()
-                        {
-                            app.gif_picker.link_tab = true;
-                        }
-                    });
-                    ui.add_space(4.0);
+                .id_salt(("vibe-dialog-body", app.gif_picker.link_tab))
+                .max_height(available_height)
+                .auto_shrink([false, app.gif_picker.link_tab])
+                .show(&mut content, |ui| {
                     ui.add_enabled_ui(!app.gif_picker.saving, |ui| {
-                        let available_height = (size.y - 226.0).clamp(95.0, 480.0);
                         submit = if app.gif_picker.link_tab {
                             link(ui, app, available_height)
                         } else {
@@ -124,7 +132,8 @@ fn selection(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
                 search = false;
             }
             let has_query = !app.gif_picker.query.trim().is_empty();
-            let gallery_height = (height * if has_query { 0.72 } else { 0.62 }).max(55.0);
+            let galleries = !has_query && !app.preferences.recent_voice_gifs.is_empty();
+            let gallery_height = (height * if galleries { 0.68 } else { 0.88 } - 60.0).max(52.0);
             let tiles = ScrollArea::vertical()
                 .id_salt(if has_query {
                     "vibe-results"
@@ -180,7 +189,7 @@ fn selection(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
     }
     submitted.or_else(|| {
         if app.gif_picker.query.trim().is_empty() {
-            recent(ui, app, (height * 0.38).max(64.0))
+            recent(ui, app, (height * 0.28).max(56.0))
         } else {
             None
         }

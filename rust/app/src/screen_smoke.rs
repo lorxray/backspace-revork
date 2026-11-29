@@ -2,9 +2,10 @@ use std::{borrow::Cow, f64::consts::TAU, time::Duration};
 
 use futures_util::StreamExt;
 use livekit::{
+    options::VideoCodec,
     prelude::{
         LocalAudioTrack, LocalTrack, RemoteAudioTrack, RemoteTrack, RemoteVideoTrack, Room,
-        RoomEvent, RoomOptions, TrackKind, TrackPublishOptions, TrackSource,
+        RoomOptions, TrackPublishOptions, TrackSource,
     },
     webrtc::{
         audio_source::native::NativeAudioSource,
@@ -13,14 +14,14 @@ use livekit::{
         video_source::native::NativeVideoSource,
     },
 };
-use tokio::{sync::mpsc, time};
+use tokio::time;
 
 use crate::{
     api::{Api, VoiceToken},
     camera_share,
     remote_video::{self, RemoteVideo},
     screen_share,
-    voice::{self, VideoTarget},
+    voice::{self, Call, VideoTarget},
 };
 
 const RATE: u32 = 48_000;
@@ -34,16 +35,26 @@ fn fixture(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name} for the loopback screen test"))
 }
 
-async fn publish(room: &Room) -> (NativeVideoSource, NativeAudioSource) {
-    assert!(screen_share::can_publish(room, true));
-    let (video_source, video, options) = screen_share::video_track(WIDTH, HEIGHT);
+async fn publish_video(room: &Room, codec: VideoCodec) -> NativeVideoSource {
+    let (video_source, video, options) = screen_share::video_track(
+        WIDTH,
+        HEIGHT,
+        screen_share::Config {
+            codec,
+            ..Default::default()
+        },
+    );
     let local = room.local_participant();
     let video = local
         .publish_track(LocalTrack::Video(video), options)
         .await
         .expect("publish screen video");
     assert_eq!(video.source(), TrackSource::Screenshare);
+    video_source
+}
 
+async fn publish_audio(room: &Room) -> NativeAudioSource {
+    let local = room.local_participant();
     let audio_source = NativeAudioSource::new(AudioSourceOptions::default(), RATE, CHANNELS, 40);
     let track = LocalAudioTrack::create_audio_track(
         "screen-share-audio",
@@ -62,39 +73,36 @@ async fn publish(room: &Room) -> (NativeVideoSource, NativeAudioSource) {
         .await
         .expect("publish screen audio");
     assert_eq!(audio.source(), TrackSource::ScreenshareAudio);
-    (video_source, audio_source)
+    audio_source
 }
 
 async fn subscribed(
-    events: &mut mpsc::UnboundedReceiver<RoomEvent>,
+    viewer: &mut Call,
+    target: &VideoTarget,
 ) -> (RemoteVideoTrack, RemoteAudioTrack) {
-    let mut video = None;
-    let mut audio = None;
     loop {
-        match events.recv().await.expect("viewer stays in the room") {
-            RoomEvent::TrackPublished { publication, .. } => match publication.source() {
-                TrackSource::Screenshare => {
-                    assert_eq!(publication.kind(), TrackKind::Video);
-                    publication.set_subscribed(true);
-                }
-                TrackSource::ScreenshareAudio => {
-                    assert_eq!(publication.kind(), TrackKind::Audio);
-                    publication.set_subscribed(true);
-                }
-                _ => {}
-            },
-            RoomEvent::TrackSubscribed {
-                track, publication, ..
-            } => match (track, publication.source()) {
-                (RemoteTrack::Video(track), TrackSource::Screenshare) => video = Some(track),
-                (RemoteTrack::Audio(track), TrackSource::ScreenshareAudio) => audio = Some(track),
-                _ => {}
-            },
-            _ => {}
+        if let Some((selected, video)) = viewer.current_video() {
+            assert!(selected == *target);
+            let audio = viewer
+                .room()
+                .remote_participants()
+                .into_values()
+                .find(|participant| participant.identity().as_str() == target.identity)
+                .and_then(|participant| {
+                    participant
+                        .track_publications()
+                        .into_values()
+                        .find(|publication| publication.source() == TrackSource::ScreenshareAudio)
+                })
+                .and_then(|publication| publication.track());
+            if let Some(RemoteTrack::Audio(audio)) = audio {
+                return (video, audio);
+            }
         }
-        if let (Some(video), Some(audio)) = (&video, &audio) {
-            return (video.clone(), audio.clone());
-        }
+        viewer
+            .next_event()
+            .await
+            .expect("native viewer remains connected");
     }
 }
 
@@ -110,7 +118,7 @@ async fn feed_video(source: NativeVideoSource) {
             bgra.extend_from_slice(&pixel);
         }
     }
-    let frame = screen_share::video_frame(WIDTH, HEIGHT, &bgra, 0)
+    let frame = screen_share::video_frame(WIDTH, HEIGHT, &bgra, 0, 0)
         .expect("convert the fixture from captured BGRA");
     let mut tick = time::interval(Duration::from_millis(50));
     loop {
@@ -216,22 +224,39 @@ async fn fixture_grants(channel_variable: &str) -> (VoiceToken, VoiceToken) {
 #[ignore = "requires the isolated Backspace and LiveKit fixtures"]
 async fn isolated_server_native_screen_video_and_audio_round_trip() {
     let (sender, viewer) = fixture_grants("BACKSPACE_NATIVE_TEST_SCREEN_CHANNEL").await;
-    let mut viewer_options = RoomOptions::default();
-    viewer_options.auto_subscribe = false;
     time::timeout(Duration::from_secs(28), async {
-        let ((sender, _), (viewer, mut events)) = tokio::try_join!(
-            Room::connect(sender.url.as_str(), &sender.token, RoomOptions::default()),
-            Room::connect(viewer.url.as_str(), &viewer.token, viewer_options)
-        )
-        .expect("connect both native clients to LiveKit");
-        let (video_source, audio_source) = publish(&sender).await;
-        let (video, audio) = subscribed(&mut events).await;
-        let video = remote_video::spawn(video, || {});
-        let (video_feeder, audio_feeder) = (feed_video(video_source), feed_audio(audio_source));
-        tokio::select! {
-            _ = video_feeder => unreachable!("synthetic video is continuous"),
-            _ = audio_feeder => unreachable!("synthetic audio is continuous"),
-            _ = async { tokio::join!(see_pattern(video), hear_tone(audio)); } => {}
+        let (sender, _) = Room::connect(sender.url.as_str(), &sender.token, RoomOptions::default())
+            .await.expect("connect screen publisher");
+        let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token, Default::default())
+            .await.expect("connect native viewer");
+        assert!(screen_share::can_publish(&sender, true));
+        let local = sender.local_participant();
+        let target = VideoTarget { identity: local.identity().to_string(), source: TrackSource::Screenshare };
+        let audio_source = publish_audio(&sender).await;
+        for codec in [VideoCodec::H264, VideoCodec::VP9] {
+            let video_source = publish_video(&sender, codec).await;
+            while !viewer.video_offers().iter().any(|offer| offer.target == target) {
+                viewer.next_event().await.expect("screen offer notifications");
+            }
+            if codec == VideoCodec::H264 {
+                assert!(viewer.current_video().is_none());
+                viewer.watch_video(Some(target.clone())).await;
+            }
+            let receive = async {
+                let (video, audio) = subscribed(&mut viewer, &target).await;
+                tokio::join!(see_pattern(remote_video::spawn(video, || {})), hear_tone(audio));
+            };
+            tokio::select! {
+                _ = feed_video(video_source) => unreachable!("synthetic video is continuous"),
+                _ = feed_audio(audio_source.clone()) => unreachable!("synthetic audio is continuous"),
+                _ = receive => {}
+            }
+            let published = local.track_publications().into_values()
+                .find(|publication| publication.source() == TrackSource::Screenshare).unwrap();
+            local.unpublish_track(&published.sid()).await.expect("republish screen with a new codec");
+            while viewer.video_offers().iter().any(|offer| offer.target == target) {
+                viewer.next_event().await.expect("screen removal notifications");
+            }
         }
         let (sender, viewer) = tokio::join!(sender.close(), viewer.close());
         sender.expect("close the screen sender");

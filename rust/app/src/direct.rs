@@ -149,6 +149,7 @@ pub(crate) enum DirectEvent {
 
 #[derive(Default)]
 pub(crate) struct Directory {
+    pub(crate) social: crate::social::Social,
     pub(crate) channels: Vec<DirectChannel>,
     pub(crate) query: String,
     pub(crate) results: Vec<User>,
@@ -226,6 +227,7 @@ impl App {
             self.switch_channel(None, ChatKind::Direct);
             self.status = None;
             self.load_direct_channels();
+            self.load_social();
         }
     }
 

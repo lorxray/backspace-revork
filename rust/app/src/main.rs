@@ -41,17 +41,20 @@ mod screen_share;
 mod screen_smoke;
 #[cfg(test)]
 mod server_smoke;
+mod social;
 mod socket;
 mod sounds;
 mod ui;
 mod ui_assets;
 mod ui_audio_devices;
 mod ui_chat;
+mod ui_friends;
 mod ui_gifs;
 mod ui_login;
 mod ui_navigation;
 mod ui_roster;
 mod ui_settings;
+mod ui_share;
 mod ui_style;
 mod ui_vibe;
 mod ui_voice;
@@ -95,6 +98,11 @@ enum Update {
     },
     Spaces(Result<Vec<Space>, ApiError>),
     Direct(direct::Update),
+    Social(Result<social::List, ApiError>),
+    SocialChanged {
+        sent: bool,
+        result: Result<(), ApiError>,
+    },
     Channels {
         space: String,
         selection: u64,
@@ -265,9 +273,11 @@ pub(crate) struct App {
     videos_control: Option<watch::Sender<Option<voice::VideoTarget>>>,
     pub(crate) video_offers: Vec<voice::VideoOffer>,
     pub(crate) watched_video: Option<voice::VideoTarget>,
+    pub(crate) video_requested_at: Option<std::time::Instant>,
     pub(crate) video_view: Option<VideoView>,
     pub(crate) share_phase: SharePhase,
-    pub(crate) share_monitors: Option<Vec<screen_capture::Monitor>>,
+    pub(crate) share_setup: Option<ui_share::Setup>,
+    pub(crate) share_config: screen_share::Config,
     pub(crate) share_system_audio: bool,
     pub(crate) share_status: Option<String>,
     pick_window: bool,
@@ -365,9 +375,11 @@ impl App {
             videos_control: None,
             video_offers: Vec::new(),
             watched_video: None,
+            video_requested_at: None,
             video_view: None,
             share_phase: SharePhase::Idle,
-            share_monitors: None,
+            share_setup: None,
+            share_config: screen_share::Config::default(),
             share_system_audio: false,
             share_status: None,
             pick_window: false,
@@ -713,6 +725,7 @@ impl App {
         self.videos_control = None;
         self.video_offers.clear();
         self.watched_video = None;
+        self.video_requested_at = None;
         self.video_view = None;
         self.voice_revision += 1;
         self.voice_active = false;
@@ -889,17 +902,11 @@ impl App {
         }
         self.share_status = None;
         self.share_system_audio = false;
-        self.share_monitors = Some(match screen_capture::monitors() {
-            Ok(monitors) => monitors,
-            Err(error) => {
-                self.share_status = Some(error.to_string());
-                Vec::new()
-            }
-        });
+        self.share_setup = Some(ui_share::Setup::open());
     }
 
     pub(crate) fn choose_window(&mut self) {
-        self.share_monitors = None;
+        self.share_setup = None;
         self.share_system_audio = false;
         self.pick_window = true;
     }
@@ -934,19 +941,6 @@ impl App {
         }));
     }
 
-    pub(crate) fn choose_monitor(&mut self, index: usize) {
-        if let Some(monitor) = self
-            .share_monitors
-            .take()
-            .and_then(|mut monitors| (index < monitors.len()).then(|| monitors.swap_remove(index)))
-        {
-            match monitor.select() {
-                Ok(selection) => self.start_screen_share(selection, self.share_system_audio),
-                Err(error) => self.share_status = Some(error.to_string()),
-            }
-        }
-    }
-
     fn share_reporter(&self) -> ShareReporter {
         ShareReporter {
             tx: self.tx.clone(),
@@ -956,7 +950,11 @@ impl App {
         }
     }
 
-    fn start_screen_share(&mut self, selection: screen_capture::ScreenSelection, audio: bool) {
+    pub(crate) fn start_screen_share(
+        &mut self,
+        selection: screen_capture::ScreenSelection,
+        audio: bool,
+    ) {
         if (audio && !selection.is_monitor()) || !self.can_share_screen(audio) {
             self.share_phase = SharePhase::Idle;
             self.share_status = Some("Демонстрация экрана сейчас недоступна.".into());
@@ -966,24 +964,27 @@ impl App {
             return;
         };
         self.share_revision += 1;
+        self.share_system_audio = audio;
         self.share_phase = SharePhase::Starting;
         self.share_status = None;
         let (stop, stopped) = oneshot::channel();
         self.share_stop = Some(stop);
         let report = self.share_reporter();
         let ready = report.clone();
+        let config = self.share_config;
         self.runtime.spawn(async move {
-            let result = screen_share::run(room, selection, audio, stopped, async move || {
-                ready.send(ShareEvent::Active).await;
-            })
-            .await;
+            let result =
+                screen_share::run(room, selection, audio, config, stopped, async move || {
+                    ready.send(ShareEvent::Active).await;
+                })
+                .await;
             report.send(ShareEvent::Finished(result)).await;
         });
     }
 
     pub(crate) fn stop_screen_share(&mut self) {
         self.stream_watchers.clear();
-        self.share_monitors = None;
+        self.share_setup = None;
         self.pick_window = false;
         if let Some(picker) = self.picker_task.take() {
             picker.abort();
@@ -1002,6 +1003,7 @@ impl App {
             return;
         }
         self.video_view = None;
+        self.video_requested_at = target.as_ref().map(|_| std::time::Instant::now());
         self.watched_video = target.clone();
         if let Some(control) = &self.videos_control {
             control.send_replace(target);
@@ -1115,6 +1117,14 @@ impl App {
                 self.voice_status = Some("Переподключение к голосовому серверу…".into());
             }
             voice_control::Event::Reconnected => self.voice_status = None,
+            voice_control::Event::StreamEnded(identity) => {
+                if self.watched_video.as_ref().is_some_and(|target| {
+                    target.source == livekit::prelude::TrackSource::Screenshare
+                        && target.identity == identity
+                }) {
+                    self.watch_video(None);
+                }
+            }
             voice_control::Event::AudioProblem(problem) => self.audio_error = problem,
             voice_control::Event::SpeakersChanged => {}
             voice_control::Event::StreamWatcher { identity, watching } => {
@@ -1158,10 +1168,19 @@ impl App {
             voice_control::Event::Videos { offers, current } => {
                 self.video_offers = offers;
                 if self.watched_video.as_ref().is_some_and(|target| {
-                    !self
-                        .video_offers
-                        .iter()
-                        .any(|offer| &offer.target == target)
+                    let participant_left = self.media_room.as_ref().is_some_and(|room| {
+                        room.connection_state() == ConnectionState::Connected
+                            && !room
+                                .remote_participants()
+                                .keys()
+                                .any(|identity| identity.as_str() == target.identity)
+                    });
+                    participant_left
+                        || target.source != livekit::prelude::TrackSource::Screenshare
+                            && !self
+                                .video_offers
+                                .iter()
+                                .any(|offer| &offer.target == target)
                 }) {
                     self.watch_video(None);
                 }
@@ -1451,6 +1470,9 @@ impl App {
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
                     self.load_direct_channels();
                 }
+                if self.chat_kind == ChatKind::Direct {
+                    self.load_social();
+                }
                 if self.connected_once {
                     // Fetch authoritative history again after missing live updates.
                     self.channel_selection += 1;
@@ -1502,6 +1524,11 @@ impl App {
                 }
             }
             socket::Event::Direct(event) => self.apply_direct_event(event),
+            socket::Event::SocialChanged => {
+                if self.chat_kind == ChatKind::Direct {
+                    self.load_social();
+                }
+            }
             socket::Event::DirectCall(event) => self.apply_dm_call(event),
             socket::Event::UserUpdated(user) => {
                 self.updated_profiles.insert(user.id.clone(), user);
@@ -1546,6 +1573,7 @@ impl App {
                 self.voice_roster.replace_space(&space, voice);
             }
             socket::Event::Presence { user_id, status } => {
+                self.direct.social.set_presence(&user_id, status);
                 if self
                     .session
                     .as_ref()
@@ -1724,6 +1752,8 @@ impl App {
                 }
             }
             Update::Direct(update) => self.apply_direct_update(update),
+            Update::Social(result) => self.apply_social(result),
+            Update::SocialChanged { sent, result } => self.apply_social_change(sent, result),
             update @ (Update::Login(_) | Update::RestoredSession(_)) => {
                 let restored = matches!(update, Update::RestoredSession(_));
                 let result = match update {

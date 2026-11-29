@@ -74,7 +74,7 @@ pub(crate) enum Presence {
 }
 
 impl Presence {
-    fn label(self) -> &'static str {
+    pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Online => "В сети",
             Self::Idle => "Отошёл",
@@ -83,7 +83,7 @@ impl Presence {
         }
     }
 
-    fn color(self) -> Color32 {
+    pub(crate) fn color(self) -> Color32 {
         match self {
             Self::Online => Color32::from_rgb(134, 239, 172),
             Self::Idle => Color32::from_rgb(252, 211, 77),

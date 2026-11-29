@@ -73,7 +73,7 @@ pub(crate) async fn run(
         }
     };
     ensure_available(&room)?;
-    let first = video_frame(first.width, first.height, &first.bgra, 0)
+    let first = video_frame(first.width, first.height, &first.bgra, 0, 0)
         .ok_or("Формат изображения камеры не поддерживается.")?;
     let (source, track, options) = video_track(first.buffer.width(), first.buffer.height());
     // Publishing may finish after a cancellation. Keep it muted until the camera is ready.
@@ -123,7 +123,7 @@ pub(crate) async fn run(
                         return Ok(());
                     };
                     ensure_available(&room)?;
-                    if let Some(frame) = video_frame(frame.width, frame.height, &frame.bgra, 0) {
+                    if let Some(frame) = video_frame(frame.width, frame.height, &frame.bgra, 0, 0) {
                         source.capture_frame(&frame);
                     }
                 }

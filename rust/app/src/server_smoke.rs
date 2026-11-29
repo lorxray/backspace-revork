@@ -324,6 +324,7 @@ fn isolated_server_native_dm_navigation() {
 
     first.show_direct();
     assert!(first.draft.is_empty());
+    verify_friends_home(&mut first, &mut peer);
     first.direct.query = peer_username;
     first.search_direct();
     wait_for(
@@ -421,6 +422,78 @@ fn isolated_server_native_dm_navigation() {
     assert_eq!(first.draft, "Черновик в диалоге");
     first.logout();
     assert!(first.direct.channels.is_empty());
+}
+
+fn verify_friends_home(first: &mut App, peer: &mut App) {
+    use crate::social::Change;
+    let account = peer.session.as_ref().unwrap().user.clone();
+    let user = first.session.as_ref().unwrap().user.id.clone();
+    let mut events = HashSet::new();
+    first.change_social(Change::Send(account.username));
+    wait_for(
+        first,
+        &mut events,
+        "send a local friend request",
+        |app, _| {
+            assert!(
+                app.direct.social.error.is_none(),
+                "{:?}",
+                app.direct.social.error
+            );
+            app.direct.social.notice.is_some()
+        },
+    );
+    wait_for(
+        peer,
+        &mut events,
+        "receive the friend request over the existing socket",
+        |app, _| {
+            app.direct
+                .social
+                .list
+                .requests
+                .iter()
+                .any(|request| request.from_id == user)
+        },
+    );
+    let request = peer
+        .direct
+        .social
+        .list
+        .requests
+        .iter()
+        .find(|request| request.from_id == user)
+        .unwrap();
+    peer.change_social(Change::Respond {
+        id: request.id.clone(),
+        accept: true,
+    });
+    wait_for(
+        peer,
+        &mut events,
+        "add the accepted account to Friends",
+        |app, _| {
+            app.direct
+                .social
+                .list
+                .friends
+                .iter()
+                .any(|friend| friend.id == user)
+        },
+    );
+    wait_for(
+        first,
+        &mut events,
+        "refresh Friends after the peer accepts",
+        |app, _| {
+            app.direct
+                .social
+                .list
+                .friends
+                .iter()
+                .any(|friend| friend.id == account.id)
+        },
+    );
 }
 
 fn verify_voice_channel_gif(owner: &mut App, peer: &mut App) {
