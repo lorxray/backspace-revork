@@ -148,6 +148,7 @@ fn rail(ui: &mut Ui, app: &mut App, width: f32) {
             if let Some(space) = next {
                 app.select_space(space);
             }
+            crate::space_actions::new_space_button(ui, app);
         });
 }
 
@@ -188,7 +189,7 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
         direct_header(ui, app);
     } else {
         let width = ui.available_width();
-        let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
         ui.painter().hline(
             rect.x_range(),
             rect.bottom() - 0.5,
@@ -199,7 +200,8 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
             .iter()
             .find(|space| app.selected_space.as_deref() == Some(&space.id))
             .map_or("Backspace", |space| space.name.as_str());
-        let text = rect.shrink2(vec2(16.0, 0.0));
+        let mut text = rect.shrink2(vec2(16.0, 0.0));
+        text.max.x -= 28.0;
         ui.painter().with_clip_rect(text).text(
             text.left_center(),
             Align2::LEFT_CENTER,
@@ -207,6 +209,23 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
             semibold(15.0),
             TEXT,
         );
+        let menu = Rect::from_center_size(rect.right_center() - vec2(20.0, 0.0), vec2(30.0, 28.0));
+        crate::space_actions::space_menu(&mut ui.new_child(UiBuilder::new().max_rect(menu)), app);
+        if let Some(space) = app.selected_space.clone() {
+            let mut change = None;
+            response
+                .on_hover_text("Уведомления пространства — правый клик")
+                .context_menu(|ui| {
+                    change = crate::notifications::menu(
+                        ui,
+                        app,
+                        crate::notifications::Target::Space(space),
+                    );
+                });
+            if let Some(change) = change {
+                app.change_notification(change);
+            }
+        }
     }
     ScrollArea::vertical()
         .id_salt("backspace-channels")
@@ -272,7 +291,14 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
             }
         }
         Some(ChannelAction::Join(channel)) => app.join_voice(channel),
-        Some(ChannelAction::Chat(channel)) => app.select_channel(channel),
+        Some(ChannelAction::Chat(channel)) => {
+            if app.voice_is_space() && app.voice_channel.as_deref() == Some(&channel) {
+                app.toggle_voice_chat();
+            } else {
+                app.select_channel(channel);
+            }
+        }
+        Some(ChannelAction::Notification(change)) => app.change_notification(change),
         None if app.channels.is_empty() => {
             ui.label(RichText::new("Нет доступных каналов").color(SECONDARY));
         }
@@ -313,6 +339,7 @@ enum ChannelAction {
     Join(String),
     Chat(String),
     Vibe(String, ChannelVibeAction),
+    Notification(crate::notifications::Change),
 }
 
 fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelAction> {
@@ -424,6 +451,8 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
         right -= 9.0;
         ui.ctx().request_repaint_after(Duration::from_secs(1));
     }
+    let unread = app.unread_count(&channel.id);
+    right -= unread_badge(ui, row, right, unread);
     let text = Rect::from_min_max(
         pos2(row.left() + 34.0, row.top()),
         pos2(right.max(row.left() + 34.0), row.bottom()),
@@ -432,17 +461,25 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
         text.left_center(),
         Align2::LEFT_CENTER,
         &channel.name,
-        if active || hovered {
+        if active || hovered || unread > 0 {
             semibold(15.0)
         } else {
             FontId::proportional(15.0)
         },
-        color,
+        if unread > 0 { TEXT } else { color },
     );
     response
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, &channel.name));
     let response = response.on_hover_text(&channel.name);
     let mut action = None;
+    response.context_menu(|ui| {
+        action = crate::notifications::menu(
+            ui,
+            app,
+            crate::notifications::Target::Channel(channel.id.clone()),
+        )
+        .map(ChannelAction::Notification);
+    });
     if chat_button {
         let chat = ui.interact(chat_rect, id.with("chat"), Sense::click());
         let chat_color = if chat.hovered() || chat.has_focus() {
@@ -1065,7 +1102,15 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         let name = format!("{} · @{}", display_name(user), user.username);
         let response = ui
             .push_id((&user.id, "direct-user"), |ui| {
-                profile_row(ui, app, Some(user), &name, None, false, !app.direct.opening)
+                profile_row(
+                    ui,
+                    app,
+                    Some(user),
+                    &name,
+                    (None, 0),
+                    false,
+                    !app.direct.opening,
+                )
             })
             .inner;
         if response.clicked() {
@@ -1096,6 +1141,17 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
             {
                 app.load_direct_channels();
             }
+            if ui
+                .add(
+                    Button::new(RichText::new("+").size(17.0))
+                        .frame(false)
+                        .min_size(vec2(24.0, 27.0)),
+                )
+                .on_hover_text("Новый групповой диалог")
+                .clicked()
+            {
+                app.new_group_dm();
+            }
         });
     });
     if !app.direct.loading && app.direct.channels.is_empty() {
@@ -1105,6 +1161,8 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         return;
     };
     let mut selected = None;
+    let mut manage = None;
+    let mut close = None;
     for dialog in &app.direct.channels {
         let name = dialog.title(&session.user.id);
         let partner = dialog
@@ -1119,7 +1177,7 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
                     app,
                     partner,
                     &name,
-                    dialog.last_message.as_ref(),
+                    (dialog.last_message.as_ref(), app.unread_count(&dialog.id)),
                     active,
                     true,
                 )
@@ -1128,9 +1186,25 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         if response.clicked() && !active {
             selected = Some(dialog.id.clone());
         }
+        response.context_menu(|ui| {
+            if dialog.owner_id.is_some() {
+                if ui.button("Управление группой").clicked() {
+                    manage = Some(dialog.id.clone());
+                    ui.close();
+                }
+            } else if ui.button("Закрыть диалог").clicked() {
+                close = Some(dialog.id.clone());
+                ui.close();
+            }
+        });
     }
     if let Some(dialog) = selected {
         app.select_direct(dialog);
+    }
+    if let Some(dialog) = manage {
+        app.manage_group_dm(dialog);
+    } else if let Some(dialog) = close {
+        app.close_direct(dialog);
     }
 }
 
@@ -1139,10 +1213,11 @@ fn profile_row(
     app: &App,
     profile: Option<&User>,
     title: &str,
-    preview: Option<&crate::direct::DirectMessage>,
+    details: (Option<&crate::direct::DirectMessage>, u32),
     selected: bool,
     enabled: bool,
 ) -> egui::Response {
+    let (preview, unread) = details;
     let Some(profile) = profile else {
         return nav_item(ui, title, selected, enabled);
     };
@@ -1180,8 +1255,12 @@ fn profile_row(
     ui.painter()
         .circle_filled(dot, 3.5, crate::social::presence(status).color());
     let left = avatar.right() + 10.0;
-    let label = Rect::from_min_max(pos2(left, row.top()), row.right_bottom() - vec2(9.0, 0.0));
-    let text_color = if selected || response.hovered() {
+    let badge = unread_badge(ui, row, row.right() - 3.0, unread);
+    let label = Rect::from_min_max(
+        pos2(left, row.top()),
+        row.right_bottom() - vec2(9.0 + badge, 0.0),
+    );
+    let text_color = if selected || response.hovered() || unread > 0 {
         TEXT
     } else {
         SECONDARY
@@ -1206,7 +1285,7 @@ fn profile_row(
         );
     }
     let title_rect = Rect::from_min_max(label.min, label.max - vec2(time_space, 0.0));
-    let title_font = if selected {
+    let title_font = if selected || unread > 0 {
         semibold(15.0)
     } else {
         FontId::proportional(15.0)
@@ -1230,6 +1309,30 @@ fn profile_row(
     }
     response.widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, selected, title));
     response.on_hover_text(title)
+}
+
+fn unread_badge(ui: &Ui, row: Rect, right: f32, count: u32) -> f32 {
+    if count == 0 || right - row.left() < 60.0 {
+        return 0.0;
+    }
+    let label = if count > 99 {
+        "99+".to_owned()
+    } else {
+        count.to_string()
+    };
+    let font = semibold(10.0);
+    let width = if count > 99 { 24.0 } else { 18.0 };
+    let rectangle =
+        Rect::from_center_size(pos2(right - width * 0.5, row.center().y), vec2(width, 16.0));
+    ui.painter().rect_filled(rectangle, 8, DANGER);
+    ui.painter().text(
+        rectangle.center(),
+        Align2::CENTER_CENTER,
+        label,
+        font,
+        SIDEBAR,
+    );
+    width + 6.0
 }
 
 fn voice_panel(ui: &mut Ui, app: &mut App) {

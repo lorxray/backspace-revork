@@ -7,11 +7,11 @@ use url::{Host, Url};
 
 use super::{App, ChatKind, Envelope, Update, direct::DirectEvent, egui, socket};
 
-fn required_env(name: &str) -> String {
+pub(crate) fn required_env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name} for the isolated server test"))
 }
 
-fn wait_for(
+pub(crate) fn wait_for(
     app: &mut App,
     socket_messages: &mut HashSet<String>,
     step: &str,
@@ -209,7 +209,11 @@ fn isolated_server_native_chat_round_trip() {
     let external = format!("Внешнее сообщение {nonce}");
     let published = app
         .runtime
-        .block_on(app.api.send(&session, &channel, &external))
+        .block_on(app.api.send(
+            &session,
+            &channel,
+            crate::message_actions::Outgoing::plain(&external),
+        ))
         .expect("publish a message outside the application event loop");
     wait_for(
         &mut app,
@@ -376,7 +380,11 @@ fn isolated_server_native_dm_navigation() {
         &mut peer,
         &mut peer_events,
         "receive the DM and open its conversation",
-        |app, ids| ids.contains(&sent) && app.direct.channels.iter().any(|item| item.id == dialog),
+        |app, ids| {
+            ids.contains(&sent)
+                && app.direct.channels.iter().any(|item| item.id == dialog)
+                && app.unread_count(&dialog) > 0
+        },
     );
     peer.select_direct(dialog.clone());
     wait_for(
@@ -384,6 +392,14 @@ fn isolated_server_native_dm_navigation() {
         &mut peer_events,
         "read the DM from history",
         |app, _| !app.loading_messages && app.messages.iter().any(|message| message.id == sent),
+    );
+    assert!(peer.unread_count(&dialog) > 0);
+    peer.acknowledge_visible_chat();
+    wait_for(
+        &mut peer,
+        &mut peer_events,
+        "acknowledge the visible DM on the server",
+        |app, _| app.unread_count(&dialog) == 0,
     );
 
     let response = "Нативный ответ";

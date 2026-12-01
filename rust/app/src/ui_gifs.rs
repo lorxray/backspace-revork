@@ -142,13 +142,18 @@ pub(crate) fn chat_image(ui: &mut Ui, app: &App, content: &str) -> bool {
 }
 
 pub(crate) fn chat_picture(ui: &mut Ui, app: &App, url: &Url) {
+    chat_picture_link(ui, app, url, url);
+}
+
+pub(crate) fn chat_picture_link(ui: &mut Ui, app: &App, preview: &Url, target: &Url) {
     let width = ui.available_width().clamp(50.0, 320.0);
     let (rect, response) = ui.allocate_exact_size(vec2(width, width * 0.63), Sense::click());
     if ui.is_rect_visible(rect) {
-        paint(ui, app, Some(url), rect, false, true);
+        paint(ui, app, Some(preview), rect, false, true);
     }
-    if response.on_hover_text(url.as_str()).clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));
+    if response.on_hover_text(target.as_str()).clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab(target.to_string()));
     }
 }
 

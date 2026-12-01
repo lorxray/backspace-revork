@@ -6,7 +6,7 @@ use tokio::{sync::watch, time::timeout};
 use crate::{
     api::{Api, Session},
     audio_devices::Selection,
-    voice::{self, CallEvent, VideoOffer, VideoTarget},
+    voice::{self, CallEvent, VideoOffer, VideoRequest, VideoTarget},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub(crate) async fn run<F, Response>(
     session: Session,
     target: Target,
     mut control: watch::Receiver<Option<Preferences>>,
-    mut videos: watch::Receiver<Option<VideoTarget>>,
+    mut videos: watch::Receiver<Option<VideoRequest>>,
     mut devices: watch::Receiver<Selection>,
     mut notify: F,
 ) where
@@ -151,7 +151,7 @@ pub(crate) async fn run<F, Response>(
                     break None;
                 }
                 let selected = videos.borrow_and_update().clone();
-                call.watch_video(selected).await;
+                call.request_video(selected).await;
                 if !notify(Event::Videos {
                     offers: call.video_offers(),
                     current: call.current_video(),

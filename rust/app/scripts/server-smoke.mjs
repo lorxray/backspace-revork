@@ -84,6 +84,9 @@ async function startServer(port, mediaUrl) {
     env: {
       ...process.env,
       NODE_ENV: 'test',
+      // The isolated suites share a loopback address and exercise bursts from
+      // several accounts. Keep the production server's per-IP limits intact.
+      DISABLE_RATE_LIMITS: '1',
       PORT: String(port),
       HOST: '127.0.0.1',
       DB_PATH: databasePath,
@@ -160,6 +163,11 @@ try {
   const channel = channels.find(candidate => candidate.type === 'text' && candidate.name === 'general');
   assert.ok(channel, 'fixture contains a general text channel');
   seedMessages(spaceId, channel.id, user.id);
+  const [searchChannel, actionsChannel, stickersChannel] = await Promise.all(['search', 'actions', 'stickers'].map(name =>
+    request(origin, '/api/spaces/' + spaceId + '/channels', {
+      method: 'POST', token, body: { type: 'text', name: 'native-test-' + name },
+    })
+  ));
   const voiceChannel = channels.find(candidate => candidate.type === 'voice');
   const peerUsername = 'native_peer_' + randomBytes(5).toString('hex');
   const peerPassword = 'NativePeer_' + randomBytes(12).toString('hex');
@@ -217,6 +225,9 @@ try {
       BACKSPACE_NATIVE_TEST_PASSWORD: password,
       BACKSPACE_NATIVE_TEST_SPACE: spaceId,
       BACKSPACE_NATIVE_TEST_CHANNEL: channel.id,
+      BACKSPACE_NATIVE_TEST_SEARCH_CHANNEL: searchChannel.id,
+      BACKSPACE_NATIVE_TEST_ACTIONS_CHANNEL: actionsChannel.id,
+      BACKSPACE_NATIVE_TEST_STICKERS_CHANNEL: stickersChannel.id,
       BACKSPACE_NATIVE_TEST_VOICE_CHANNEL: voiceChannel.id,
       BACKSPACE_NATIVE_TEST_PEER_USERNAME: peerUsername,
       BACKSPACE_NATIVE_TEST_PEER_PASSWORD: peerPassword,

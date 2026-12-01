@@ -100,15 +100,23 @@ fn top_glow(ui: &Ui, rect: Rect) {
 fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
     ui.vertical_centered(|ui| {
         ui.label(
-            RichText::new("С возвращением!")
-                .font(semibold(24.0))
-                .color(INK),
+            RichText::new(if app.registering {
+                "Создать аккаунт"
+            } else {
+                "С возвращением!"
+            })
+            .font(semibold(24.0))
+            .color(INK),
         );
         ui.add_space(4.0);
         ui.label(
-            RichText::new("Мы так рады видеть вас снова!")
-                .size(16.0)
-                .color(TERTIARY),
+            RichText::new(if app.registering {
+                "Укажите данные для регистрации на сервере"
+            } else {
+                "Мы так рады видеть вас снова!"
+            })
+            .size(16.0)
+            .color(TERTIARY),
         );
     });
     ui.add_space(24.0);
@@ -147,6 +155,20 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
         false,
     );
     let password = field(ui, "Пароль", "", &mut app.password, enabled, true);
+    if app.registering {
+        ui.label(
+            RichText::new("Приглашение, если его требует сервер")
+                .size(12.0)
+                .color(SECONDARY),
+        );
+        ui.add_enabled(
+            enabled,
+            TextEdit::singleline(&mut app.registration_invite)
+                .hint_text("Код или ссылка")
+                .desired_width(f32::INFINITY),
+        );
+        ui.add_space(12.0);
+    }
     if first_frame && enabled {
         if server_empty {
             server.request_focus();
@@ -170,7 +192,13 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
                     valid,
                     Button::new(
                         RichText::new(if app.logging_in {
-                            "Вход…"
+                            if app.registering {
+                                "Регистрация…"
+                            } else {
+                                "Вход…"
+                            }
+                        } else if app.registering {
+                            "Зарегистрироваться"
                         } else {
                             "Войти"
                         })
@@ -208,6 +236,25 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
         });
     if valid && (submit.clicked() || keyboard_submit) {
         app.login();
+    }
+    ui.add_space(12.0);
+    if ui
+        .add_enabled(
+            enabled,
+            Button::new(
+                RichText::new(if app.registering {
+                    "Уже есть аккаунт? Войти"
+                } else {
+                    "Создать аккаунт"
+                })
+                .color(ACCENT),
+            )
+            .frame(false),
+        )
+        .clicked()
+    {
+        app.registering = !app.registering;
+        app.status = None;
     }
 }
 

@@ -14,6 +14,7 @@ use livekit::{
         TrackPublishOptions, TrackSource,
     },
     rtc_engine::lk_runtime::LkRuntime,
+    track::VideoQuality,
     webrtc::{
         audio_source::native::NativeAudioSource,
         peer_connection_factory::native::PeerConnectionFactoryExt,
@@ -43,12 +44,34 @@ pub(crate) enum CallEvent {
 pub(crate) struct VideoOffer {
     pub(crate) target: VideoTarget,
     pub(crate) name: String,
+    pub(crate) quality_selectable: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct VideoTarget {
     pub(crate) identity: String,
     pub(crate) source: TrackSource,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct VideoPlayback {
+    pub(crate) max_quality: VideoQuality,
+    pub(crate) mute_stream: bool,
+}
+
+impl Default for VideoPlayback {
+    fn default() -> Self {
+        Self {
+            max_quality: VideoQuality::High,
+            mute_stream: false,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct VideoRequest {
+    pub(crate) target: VideoTarget,
+    pub(crate) playback: VideoPlayback,
 }
 
 fn is_participant_video(source: TrackSource) -> bool {
@@ -66,6 +89,7 @@ pub(crate) struct Call {
     deafened: bool,
     closed: bool,
     watched_video: Option<VideoTarget>,
+    playback: VideoPlayback,
     input_level: Arc<AtomicU16>,
 }
 
@@ -148,6 +172,7 @@ pub(crate) async fn connect(url: &str, token: &str, devices: Selection) -> Resul
         deafened: false,
         closed: false,
         watched_video: None,
+        playback: VideoPlayback::default(),
         input_level: Arc::new(AtomicU16::new(0)),
     };
     call.sync_playout();
@@ -187,13 +212,14 @@ impl Call {
             }
             let publications = participant.track_publications();
             for source in [TrackSource::Screenshare, TrackSource::Camera] {
-                if publications.values().any(|publication| {
+                if let Some(publication) = publications.values().find(|publication| {
                     publication.kind() == TrackKind::Video
                         && publication.source() == source
                         && (source == TrackSource::Screenshare || !publication.is_muted())
                 }) {
                     offers.push(VideoOffer {
                         name: name.clone(),
+                        quality_selectable: publication.simulcasted(),
                         target: VideoTarget {
                             identity: identity.clone(),
                             source,
@@ -245,6 +271,20 @@ impl Call {
                     tokio::time::timeout(Duration::from_millis(200), local.publish_data(packet))
                         .await;
             }
+        }
+    }
+
+    pub(crate) async fn request_video(&mut self, request: Option<VideoRequest>) {
+        let playback = request
+            .as_ref()
+            .map(|request| request.playback)
+            .unwrap_or_default();
+        let previous = std::mem::replace(&mut self.playback, playback);
+        let target = request.map(|request| request.target);
+        if self.watched_video != target {
+            self.watch_video(target).await;
+        } else if previous != playback {
+            self.sync_playout();
         }
     }
 
@@ -343,8 +383,15 @@ impl Call {
                         return Some(CallEvent::RemoteVideoChanged);
                     }
                 }
-                RoomEvent::TrackSubscribed { publication, .. }
-                | RoomEvent::TrackUnsubscribed { publication, .. }
+                RoomEvent::TrackSubscribed {
+                    publication,
+                    participant,
+                    ..
+                } if is_participant_video(publication.source()) => {
+                    self.sync_publication(participant.identity().as_str(), &publication);
+                    return Some(CallEvent::RemoteVideoChanged);
+                }
+                RoomEvent::TrackUnsubscribed { publication, .. }
                 | RoomEvent::TrackUnpublished { publication, .. }
                     if is_participant_video(publication.source()) =>
                 {
@@ -467,7 +514,9 @@ impl Call {
         };
         match source {
             TrackSource::Screenshare | TrackSource::Camera => selected(source) && !self.closed,
-            TrackSource::ScreenshareAudio => selected(TrackSource::Screenshare) && !self.deafened,
+            TrackSource::ScreenshareAudio => {
+                selected(TrackSource::Screenshare) && !self.deafened && !self.playback.mute_stream
+            }
             _ => publication.kind() == TrackKind::Audio && !self.deafened,
         }
     }
@@ -485,6 +534,13 @@ impl Call {
         // off, an unnecessary unsubscribe can overtake the first subscribe.
         if publication.is_desired() != subscribed {
             publication.set_subscribed(subscribed);
+        }
+        if subscribed
+            && publication.is_subscribed()
+            && is_participant_video(publication.source())
+            && publication.simulcasted()
+        {
+            publication.set_video_quality(self.playback.max_quality);
         }
     }
 

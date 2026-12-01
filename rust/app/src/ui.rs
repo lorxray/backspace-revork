@@ -5,7 +5,7 @@ use eframe::egui::{
 
 use crate::{
     App, ChatKind, api::User, dm_call, ui_assets, ui_chat, ui_login, ui_navigation, ui_roster,
-    ui_voice,
+    ui_stream, ui_voice,
 };
 
 pub(crate) const BASE: Color32 = rgb(0x0b0b10);
@@ -99,6 +99,18 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         ui_login::render(ctx, app);
         return;
     }
+    if app.stream_viewer.fullscreen && app.watched_video.is_some() {
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+            app.set_stream_fullscreen(false);
+        } else {
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(VOICE))
+                .show(ctx, |ui| {
+                    ui_stream::full(ui, app);
+                });
+            return;
+        }
+    }
     let width = ctx.content_rect().width();
     let nav_min = (width * 0.33).clamp(156.0, 248.0);
     let nav_max = (width * 0.43).clamp(nav_min, 380.0);
@@ -117,7 +129,15 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     let voice_page = app.viewing_voice && app.voice_channel.is_some();
     let friends_page = app.chat_kind == ChatKind::Direct && app.selected_channel.is_none();
     let content_fill = if voice_page { VOICE } else { CHAT };
-    if app.preferences.members
+    let side_voice_chat = app.voice_chat_visible() && ctx.available_rect().width() >= 620.0;
+    if side_voice_chat {
+        egui::SidePanel::right("backspace-voice-chat")
+            .default_width(310.0)
+            .width_range(268.0..=340.0)
+            .frame(Frame::NONE.fill(CHAT).stroke(Stroke::new(1.0_f32, BORDER)))
+            .show(ctx, |ui| voice_chat(ui, app));
+    } else if app.preferences.members
+        && !app.voice_chat_visible()
         && can_show_members(ctx)
         && app.chat_kind == ChatKind::Channel
         && app.selected_space.is_some()
@@ -165,16 +185,23 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         egui::TopBottomPanel::bottom("backspace-voice-controls")
             .frame(Frame::NONE.fill(VOICE))
             .show(ctx, |ui| ui_voice::controls(ui, app));
-    } else if app.selected_channel.is_some() && app.watched_video.is_none() {
+    } else if app.selected_channel.is_some() {
         egui::TopBottomPanel::bottom("backspace-composer")
             .frame(Frame::NONE.fill(CHAT))
             .show(ctx, |ui| ui_chat::composer(ui, app));
     }
-    egui::CentralPanel::default()
+    if app.voice_chat_visible() && !side_voice_chat {
+        let height = (ctx.available_rect().height() * 0.48).min(282.0);
+        egui::TopBottomPanel::bottom("backspace-voice-chat-compact")
+            .exact_height(height)
+            .frame(Frame::NONE.fill(CHAT).stroke(Stroke::new(1.0_f32, BORDER)))
+            .show(ctx, |ui| voice_chat(ui, app));
+    }
+    let central = egui::CentralPanel::default()
         .frame(Frame::NONE.fill(content_fill))
         .show(ctx, |ui| {
-            if app.watched_video.is_some() {
-                video_view(ui, app);
+            if voice_page && app.watched_video.is_some() {
+                ui_stream::full(ui, app);
             } else if voice_page {
                 ui_voice::participants(ui, app);
             } else if friends_page {
@@ -183,9 +210,29 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 ui_chat::history(ui, app);
             }
         });
+    if !voice_page && app.watched_video.is_some() {
+        ui_stream::mini(ctx, app, central.response.rect);
+    }
 
     crate::ui_share::render(ctx, app);
+    crate::group_dm::render(ctx, app);
     incoming_call(ctx, app);
+}
+
+fn voice_chat(ui: &mut Ui, app: &mut App) {
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(RichText::new("Чат звонка").font(semibold(14.0)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button("×").on_hover_text("Скрыть чат звонка").clicked() {
+                app.voice_chat_open = false;
+            }
+        });
+    });
+    egui::TopBottomPanel::bottom("backspace-voice-chat-composer")
+        .frame(Frame::NONE.fill(CHAT))
+        .show_inside(ui, |ui| ui_chat::composer(ui, app));
+    ui_chat::history(ui, app);
 }
 
 fn incoming_call(ctx: &Context, app: &mut App) {
@@ -236,6 +283,37 @@ fn incoming_call(ctx: &Context, app: &mut App) {
 
 pub(crate) fn can_show_members(ctx: &Context) -> bool {
     ctx.input(|input| input.content_rect().width() >= 940.0)
+}
+
+#[cfg(test)]
+#[test]
+fn navigation_keeps_the_video_subscription_and_voice_chat_uses_the_room() {
+    let ctx = Context::default();
+    let mut app = App::new(&ctx).unwrap();
+    app.voice_channel = Some("voice".to_owned());
+    app.voice_space = Some("space".to_owned());
+    app.viewing_voice = true;
+    let (control, request) = tokio::sync::watch::channel(None);
+    app.videos_control = Some(control);
+    app.watch_video(Some(crate::voice::VideoTarget {
+        identity: "sharer".into(),
+        source: livekit::prelude::TrackSource::Screenshare,
+    }));
+
+    app.toggle_voice_chat();
+    assert!(app.voice_chat_visible());
+    assert_eq!(app.selected_channel.as_deref(), Some("voice"));
+    app.show_text_view();
+    assert!(!app.voice_chat_visible());
+    assert!(app.watched_video.is_some());
+    assert!(request.borrow().is_some());
+
+    app.stream_viewer.playback.mute_stream = true;
+    app.sync_video_playback();
+    assert!(request.borrow().as_ref().unwrap().playback.mute_stream);
+    app.leave_voice();
+    assert!(app.watched_video.is_none());
+    assert!(!app.voice_chat_open);
 }
 
 #[cfg(test)]
@@ -478,82 +556,6 @@ pub(crate) fn paint_avatar_texture(ui: &Ui, texture: &egui::TextureHandle, rect:
         .uv(uv)
         .corner_radius(corner)
         .paint_at(ui, rect);
-}
-
-fn video_view(ui: &mut Ui, app: &mut App) {
-    ui.horizontal(|ui| {
-        let offer = app
-            .video_offers
-            .iter()
-            .find(|offer| app.watched_video.as_ref() == Some(&offer.target));
-        if let Some(offer) = offer {
-            ui.label(RichText::new(&offer.name).strong());
-        }
-        let label = if app.viewing_voice {
-            "К участникам звонка"
-        } else {
-            "Вернуться в чат"
-        };
-        if ui.button(label).clicked() {
-            app.watch_video(None);
-        }
-    });
-    if app.watched_video.is_none() {
-        return;
-    }
-    let Some(view) = &mut app.video_view else {
-        ui.vertical_centered(|ui| {
-            ui.add_space(ui.available_height() * 0.24);
-            let elapsed = app
-                .video_requested_at
-                .map_or(std::time::Duration::ZERO, |started| started.elapsed());
-            let deadline = std::time::Duration::from_secs(7);
-            let text = if elapsed < deadline {
-                ui.spinner();
-                ui.ctx().request_repaint_after(deadline - elapsed);
-                "Ожидаем видеопоток…"
-            } else if app
-                .video_offers
-                .iter()
-                .any(|offer| Some(&offer.target) == app.watched_video.as_ref())
-            {
-                "Видеопоток пока не поступил"
-            } else {
-                "Источник трансляции сейчас недоступен"
-            };
-            ui.label(RichText::new(text).color(SECONDARY));
-        });
-        return;
-    };
-    let Some(frame) = view.receiver.frame() else {
-        if view.receiver.is_finished() {
-            ui.label("Видеопоток завершён.");
-        } else {
-            ui.spinner();
-        }
-        return;
-    };
-    if view.texture_revision != frame.revision {
-        let image = egui::ColorImage::from_rgba_unmultiplied(
-            [frame.width as usize, frame.height as usize],
-            &frame.rgba,
-        );
-        let options = egui::TextureOptions::LINEAR;
-        if let Some(texture) = &mut view.texture {
-            texture.set(image, options);
-        } else {
-            view.texture = Some(ui.ctx().load_texture("remote-screen", image, options));
-        }
-        view.texture_revision = frame.revision;
-    }
-    if let Some(texture) = &view.texture {
-        let original = texture.size_vec2();
-        let maximum = ui.available_size();
-        let scale = (maximum.x / original.x)
-            .min(maximum.y / original.y)
-            .max(0.0);
-        ui.add(egui::Image::new(texture).fit_to_exact_size(original * scale));
-    }
 }
 
 pub(crate) fn plain_enter(ui: &Ui) -> bool {

@@ -69,6 +69,15 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     let member_space = if show_members { 43.0 } else { 0.0 };
     let show_call = app.chat_kind == ChatKind::Direct && current_direct(app).is_some();
     let call_space = if show_call { 39.0 } else { 0.0 };
+    let group = current_direct(app)
+        .filter(|(dialog, _)| app.chat_kind == ChatKind::Direct && dialog.owner_id.is_some())
+        .map(|(dialog, _)| dialog.id.clone());
+    let group_space = if group.is_some() { 42.0 } else { 0.0 };
+    let search_space = if app.selected_channel.is_some() {
+        55.0
+    } else {
+        0.0
+    };
     let connection_space = if app.socket_ready {
         20.0
     } else if width < 385.0 {
@@ -82,7 +91,13 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         |ui| {
             ui.allocate_ui_with_layout(
                 vec2(
-                    (width - member_space - call_space - connection_space).max(0.0),
+                    (width
+                        - member_space
+                        - call_space
+                        - connection_space
+                        - search_space
+                        - group_space)
+                        .max(0.0),
                     48.0,
                 ),
                 Layout::left_to_right(Align::Center),
@@ -121,6 +136,22 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 },
             );
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(group) = &group
+                    && ui
+                        .small_button("⋯")
+                        .on_hover_text("Управление группой")
+                        .clicked()
+                {
+                    app.manage_group_dm(group.clone());
+                }
+                if app.selected_channel.is_some()
+                    && ui
+                        .small_button("Поиск")
+                        .on_hover_text("Поиск по сообщениям (Ctrl+F)")
+                        .clicked()
+                {
+                    app.open_chat_search();
+                }
                 if show_call
                     && crate::ui_navigation::direct_call_button(ui, app.can_start_dm_call())
                         .clicked()
@@ -209,20 +240,31 @@ pub(crate) fn members_button(ui: &mut Ui, open: bool) -> bool {
 }
 
 pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
-    let Some(channel) = app.selected_channel.as_deref() else {
+    let focus_reply = crate::message_actions::reply_composer(ui, app);
+    let Some(channel) = app.selected_channel.clone() else {
         return;
     };
-    let edit_id = ui.make_persistent_id(("backspace-composer-edit", app.chat_kind, channel));
+    let edit_id = ui.make_persistent_id(("backspace-composer-edit", app.chat_kind, &channel));
+    if focus_reply {
+        ui.memory_mut(|memory| memory.request_focus(edit_id));
+    }
     let hint = match (app.chat_kind, current_title(app)) {
         (ChatKind::Channel, Some(name)) if is_voice_chat(app) => format!("Написать в {name}"),
         (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
         (ChatKind::Direct, Some(name)) => format!("Написать @{name}"),
         _ => "Сообщение".into(),
     };
-    let show_send = app.sending || !app.draft.trim().is_empty();
+    crate::attachments::stage(ui, app);
+    app.show_typing(ui);
+    let show_send = app.sending || !app.draft.trim().is_empty() || app.has_staged_attachments();
+    let can_send = !app.sending && app.can_send_attachments();
     let submit_by_key = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
     let mut submit_by_click = false;
+    let mut add_attachment = false;
+    let mut paste_attachment = false;
     let mut open_gif = false;
+    let mut open_media = false;
+    let mut typed = false;
     Frame::NONE
         .outer_margin(Margin {
             left: 12,
@@ -249,7 +291,23 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let send_width = if show_send { 38.0 } else { 0.0 };
-                let input_width = (ui.available_width() - send_width - 41.0).max(24.0);
+                let input_width = (ui.available_width() - send_width - 105.0).max(24.0);
+                let attachments = ui
+                    .add_enabled(
+                        app.can_attach_files(),
+                        Button::new(RichText::new("+").size(21.0).color(TERTIARY))
+                            .frame(false)
+                            .min_size(vec2(28.0, 30.0)),
+                    )
+                    .on_hover_text("Прикрепить файлы · ПКМ — вставить из буфера");
+                add_attachment = attachments.clicked();
+                attachments.context_menu(|ui| {
+                    if ui.button("Вставить файл или изображение").clicked()
+                    {
+                        paste_attachment = true;
+                        ui.close();
+                    }
+                });
                 let input_limit = (ui.ctx().content_rect().height() * 0.5).max(34.0);
                 ui.scope(|ui| {
                     ui.set_width(input_width);
@@ -260,24 +318,35 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                         .auto_shrink([false, true])
                         .max_height(input_limit)
                         .show(ui, |ui| {
-                            ui.add(
-                                TextEdit::multiline(&mut app.draft)
-                                    .id(edit_id)
-                                    .font(TextStyle::Body)
-                                    .text_color(MESSAGE)
-                                    .hint_text(RichText::new(hint).color(TERTIARY))
-                                    .desired_rows(1)
-                                    .desired_width(input_width)
-                                    .frame(false)
-                                    .margin(Margin::symmetric(4, 6))
-                                    .return_key(KeyboardShortcut::new(
-                                        Modifiers::SHIFT,
-                                        Key::Enter,
-                                    )),
-                            )
-                            .on_hover_text("Enter — отправить, Shift+Enter — новая строка");
+                            typed = ui
+                                .add(
+                                    TextEdit::multiline(&mut app.draft)
+                                        .id(edit_id)
+                                        .font(TextStyle::Body)
+                                        .text_color(MESSAGE)
+                                        .hint_text(RichText::new(hint).color(TERTIARY))
+                                        .desired_rows(1)
+                                        .desired_width(input_width)
+                                        .frame(false)
+                                        .margin(Margin::symmetric(4, 6))
+                                        .return_key(KeyboardShortcut::new(
+                                            Modifiers::SHIFT,
+                                            Key::Enter,
+                                        )),
+                                )
+                                .on_hover_text("Enter — отправить, Shift+Enter — новая строка")
+                                .changed();
                         });
                 });
+                open_media = ui
+                    .add_enabled(
+                        !app.sending,
+                        Button::new(RichText::new("☺").size(17.0).color(TERTIARY))
+                            .frame(false)
+                            .min_size(vec2(28.0, 30.0)),
+                    )
+                    .on_hover_text("Эмодзи и стикеры")
+                    .clicked();
                 open_gif = ui
                     .add_enabled(
                         !app.sending,
@@ -288,20 +357,29 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                     .on_hover_text("Найти и отправить GIF")
                     .clicked();
                 if show_send {
-                    submit_by_click = send_button(ui, !app.sending);
+                    submit_by_click = send_button(ui, can_send);
                 }
             });
         });
-    if open_gif {
+    if typed && !submit_by_click && !submit_by_key {
+        app.announce_typing();
+    }
+    if paste_attachment {
+        app.paste_attachment();
+    } else if add_attachment {
+        app.request_attachment_picker();
+    } else if open_media {
+        app.open_chat_media(edit_id);
+    } else if open_gif {
         app.open_gif_picker(crate::gifs::Destination::Chat {
             kind: app.chat_kind,
-            channel: channel.to_owned(),
+            channel,
         });
-    } else if !app.sending && !app.draft.trim().is_empty() && (submit_by_click || submit_by_key) {
+    } else if show_send && can_send && (submit_by_click || submit_by_key) {
         app.send_message();
         ui.memory_mut(|memory| memory.request_focus(edit_id));
     }
-    if show_send != (app.sending || !app.draft.trim().is_empty()) {
+    if show_send != (app.sending || !app.draft.trim().is_empty() || app.has_staged_attachments()) {
         ui.ctx().request_repaint();
     }
 }
@@ -372,6 +450,8 @@ pub(crate) fn history(ui: &mut Ui, app: &mut App) {
     }
 
     let mut load_older = false;
+    let mut row_action = None;
+    let mut latest_visible = false;
     ScrollArea::vertical()
         .id_salt(("backspace-history", app.chat_kind, channel))
         .stick_to_bottom(true)
@@ -416,13 +496,29 @@ pub(crate) fn history(ui: &mut Ui, app: &mut App) {
                 if group_start {
                     ui.add_space(if app.preferences.compact { 9.0 } else { 14.0 });
                 }
-                message_row(ui, app, message, time.as_ref(), today, group_start);
+                if let Some(action) =
+                    message_row(ui, app, message, time.as_ref(), today, group_start)
+                {
+                    row_action = Some(action);
+                }
                 previous = Some((message, date));
             }
+            let end = ui.cursor().top();
+            latest_visible =
+                !app.messages.is_empty() && ui.clip_rect().y_range().contains(end - 1.0);
             ui.add_space(8.0);
         });
+    if let Some(action) = row_action {
+        app.apply_row_action(action);
+    }
     if load_older {
         app.load_older();
+    }
+    if latest_visible
+        && ui.input(|input| input.focused)
+        && ui.ctx().memory(|memory| memory.top_modal_layer().is_none())
+    {
+        app.acknowledge_visible_chat();
     }
 }
 
@@ -433,7 +529,7 @@ fn message_row(
     time: Option<&DateTime<Local>>,
     today: NaiveDate,
     group_start: bool,
-) {
+) -> Option<crate::message_actions::RowAction> {
     let own_account = app
         .session
         .as_ref()
@@ -442,26 +538,13 @@ fn message_row(
     let author = message.user.as_ref().or(own_account);
     let author_name = author.map_or("Участник", display_name);
     let message_body = crate::message_text(&message.content);
-    let gif_attachments = || {
-        let origin = app.session.as_ref().map(|session| &session.origin);
-        message.attachments.iter().filter_map(move |attachment| {
-            if attachment
-                .mimetype
-                .as_deref()
-                .is_some_and(|kind| kind.eq_ignore_ascii_case("image/gif"))
-            {
-                crate::ui_assets::upload_url(origin?, attachment.filename.as_deref()?)
-            } else {
-                None
-            }
-        })
-    };
     let compact = app.preferences.compact || ui.ctx().content_rect().width() < 820.0;
     let inset = if compact { 12 } else { ROW_INSET };
     let avatar_size = if compact { 32.0 } else { 40.0 };
     let mut row = Frame::NONE
         .inner_margin(Margin::symmetric(inset, if compact { 2 } else { 3 }))
         .begin(ui);
+    let mut react = None;
     let hovered_time = row
         .content_ui
         .horizontal_top(|ui| {
@@ -495,22 +578,18 @@ fn message_row(
                         }
                     });
                 }
+                crate::message_actions::reply_quote(ui, app, message);
                 if !crate::ui_gifs::chat_image(ui, app, &message.content)
-                    && (message_body != "Вложение" || gif_attachments().next().is_none())
+                    && !crate::chat_media::show_message_sticker(ui, app, &message.content)
+                    && (!message.content.is_empty() || message.attachments.is_empty())
                 {
-                    ui.add(
-                        Label::new(
-                            RichText::new(message_body.as_ref())
-                                .size(15.0)
-                                .color(MESSAGE),
-                        )
-                        .wrap()
-                        .selectable(true),
-                    );
+                    crate::chat_text::show(ui, app, message_body.as_ref(), MESSAGE);
                 }
-                for url in gif_attachments() {
-                    crate::ui_gifs::chat_picture(ui, app, &url);
+                for attachment in &message.attachments {
+                    crate::attachments::show(ui, app, attachment);
                 }
+                crate::message_actions::edited_indicator(ui, message);
+                react = crate::message_actions::reactions(ui, app, message);
             });
             time_slot
         })
@@ -532,6 +611,7 @@ fn message_row(
         }
     }
     row.end(ui);
+    crate::message_actions::row_menu(ui, app, message, hover_rect).or(react)
 }
 
 fn welcome(ui: &mut Ui, app: &App) {

@@ -15,13 +15,19 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 3 | Camera selection and viewing | Implemented. Synthetic camera track tested through the native receiver. Physical camera needs a manual run |
 | 4 | Local direct messages with user lookup, history and real-time updates | Implemented |
 | 4 | Direct calls between accounts on the same server | Implemented. Ringing, cancellation, decline, answer and hangup tested with two clients |
-| 4 | Federation, replies, emoji, reactions, attachments, search, invites and accounts | Planned |
+| 4 | Replies, editing, deletions, reactions, attachments, search and typing indicators | Implemented through the existing Backspace endpoints |
+| 4 | Emoji, personal sticker gallery and inline formatting | Implemented. Sticker collection editing, mention autocomplete and complete Markdown support remain |
+| 4 | Registration, profile text, group DMs, spaces, channels and invitations | Implemented for the connected server |
+| 4 | Space member moderation | Role assignment, kick and ban implemented and checked with a local fixture |
+| 4 | Multiple servers and federation | Planned |
 | 5 | WebView desktop layout, typography, login, channel chat and call dock | Implemented in egui. Compared with WebView reference screens |
 | 5 | Uploaded user avatars in chat, profiles, direct messages and voice | Implemented. Server filename resolution and image retrieval tested |
 | 5 | Session restoration, settings, responsive layout and speaking rings | Implemented for Windows. Session validated against Backspace after restart |
 | 5 | Chat GIF picker, animated GIF playback, and voice-channel GIFs | Implemented. Voice GIF topic format matches WebView. Search uses the server's Klipy configuration |
 | 5 | Voice call page and original Backspace sounds | Implemented. Voice artwork is visible only after joining its channel. Original cues decode and message playback was verified through Windows |
-| 5 | Global shortcuts, tray, notifications, deep links, updates and packaging parity | Planned |
+| 5 | Stream preview and viewer controls | Selected-source live preview, in-app mini-player, adjacent voice chat, fullscreen, stream mute, and supported viewer quality selection implemented |
+| 5 | Windows autostart, unread badges, notification sound rules | Implemented |
+| 5 | Global shortcuts, tray, native notifications, deep links, updates and packaging parity | Planned |
 
 `rust-anything` classified 249 web UI files as UI. Desktop behavior needs native
 window and server integration tests alongside the separately recorded pure

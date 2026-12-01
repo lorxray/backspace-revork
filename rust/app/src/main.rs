@@ -20,19 +20,29 @@ use zeroize::Zeroizing;
 use crate::api::{Api, ApiError, Channel, ChatMessage, Session, Space, User};
 use crate::direct::Directory;
 
+mod account;
 mod api;
+mod attachments;
 mod audio_capture;
 mod audio_devices;
 mod camera_capture;
 mod camera_share;
 mod camera_ui;
+mod chat_media;
+mod chat_search;
+mod chat_text;
+mod desktop;
 mod direct;
 mod dm_call;
 #[cfg(test)]
 mod dm_call_smoke;
 mod gifs;
+mod group_dm;
 #[cfg(test)]
 mod media_smoke;
+mod message_actions;
+mod moderation;
+mod notifications;
 mod profile;
 mod remote_video;
 mod screen_capture;
@@ -44,6 +54,8 @@ mod server_smoke;
 mod social;
 mod socket;
 mod sounds;
+mod space_actions;
+mod typing;
 mod ui;
 mod ui_assets;
 mod ui_audio_devices;
@@ -55,6 +67,7 @@ mod ui_navigation;
 mod ui_roster;
 mod ui_settings;
 mod ui_share;
+mod ui_stream;
 mod ui_style;
 mod ui_vibe;
 mod ui_voice;
@@ -74,14 +87,31 @@ mod sticker;
 const HISTORY_PAGE: usize = api::HISTORY_LIMIT as usize;
 const MESSAGE_LIMIT: usize = 4_000;
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum ChatKind {
     Channel,
     Direct,
 }
 
 enum Update {
+    Moderation(moderation::Update),
+    NotificationList {
+        revision: u64,
+        result: Result<notifications::List, ApiError>,
+    },
+    NotificationSaved {
+        target: notifications::Target,
+        result: Result<notifications::Setting, ApiError>,
+    },
+    GroupDm(group_dm::Update),
+    Attachment(attachments::Event),
+    ChatStickers(Result<Vec<chat_media::PersonalSticker>, ApiError>),
     Login(Result<Session, ApiError>),
+    ProfileSaved(Result<User, ApiError>),
+    SearchChat {
+        revision: u64,
+        result: Result<chat_search::ResultData, ApiError>,
+    },
     RestoredSession(Result<Session, ApiError>),
     GifAvailability(Result<bool, ApiError>),
     GifCategories(Vec<Option<gifs::Gif>>),
@@ -97,6 +127,7 @@ enum Update {
         saved_url: Option<String>,
     },
     Spaces(Result<Vec<Space>, ApiError>),
+    SpaceAction(Result<space_actions::ResultData, ApiError>),
     Direct(direct::Update),
     Social(Result<social::List, ApiError>),
     SocialChanged {
@@ -125,8 +156,11 @@ enum Update {
         channel: String,
         text: String,
         clear_draft: bool,
+        reply_to_id: Option<String>,
+        attachments: Vec<String>,
         result: Result<ChatMessage, ApiError>,
     },
+    MessageMutation(message_actions::MutationResult),
     Socket {
         revision: u64,
         event: socket::Event,
@@ -194,10 +228,13 @@ struct Envelope {
 }
 
 pub(crate) struct App {
+    notifications: notifications::State,
+    attachments: attachments::Drafts,
     profile: profile::Profile,
     pub(crate) preferences: profile::Preferences,
     pub(crate) settings_page: Option<ui_settings::Page>,
     pub(crate) settings_error: Option<String>,
+    pub(crate) desktop: desktop::Desktop,
     sound_player: sounds::SoundPlayer,
     voice_sounds: sounds::VoiceSounds,
     recent_alerts: sounds::RecentAlerts,
@@ -214,6 +251,10 @@ pub(crate) struct App {
     socket_task: Option<JoinHandle<()>>,
     socket_control: watch::Sender<socket::Control>,
     dm_commands: Option<mpsc::Sender<dm_call::Command>>,
+    pub(crate) chat_commands: Option<mpsc::Sender<socket::ChatCommand>>,
+    unread_counts: HashMap<String, u32>,
+    requested_reads: HashMap<String, String>,
+    typing: typing::Typing,
     pub(crate) dm_call: dm_call::State,
     dm_call_deadline: Option<std::time::Instant>,
     voice_task: Option<JoinHandle<()>>,
@@ -239,6 +280,7 @@ pub(crate) struct App {
     connected_once: bool,
     deleted_messages: HashSet<String>,
     saved_drafts: HashMap<(ChatKind, String), String>,
+    message_actions: message_actions::State,
     pub(crate) server: String,
     pub(crate) username: String,
     pub(crate) password: String,
@@ -257,6 +299,14 @@ pub(crate) struct App {
     pub(crate) socket_ready: bool,
     pub(crate) has_older: bool,
     pub(crate) logging_in: bool,
+    pub(crate) registering: bool,
+    pub(crate) registration_invite: String,
+    pub(crate) profile_draft: Option<account::ProfileDraft>,
+    pub(crate) chat_search: Option<chat_search::Search>,
+    chat_media: chat_media::State,
+    chat_search_revision: u64,
+    pub(crate) space_action: Option<space_actions::Dialog>,
+    pub(crate) moderation: moderation::State,
     pub(crate) loading_channels: bool,
     pub(crate) loading_messages: bool,
     pub(crate) sending: bool,
@@ -270,11 +320,13 @@ pub(crate) struct App {
     media_room: Option<Arc<Room>>,
     input_level: Option<Arc<std::sync::atomic::AtomicU16>>,
     camera: camera_ui::CameraUi,
-    videos_control: Option<watch::Sender<Option<voice::VideoTarget>>>,
+    videos_control: Option<watch::Sender<Option<voice::VideoRequest>>>,
     pub(crate) video_offers: Vec<voice::VideoOffer>,
     pub(crate) watched_video: Option<voice::VideoTarget>,
     pub(crate) video_requested_at: Option<std::time::Instant>,
     pub(crate) video_view: Option<VideoView>,
+    pub(crate) stream_viewer: ui_stream::Viewer,
+    pub(crate) voice_chat_open: bool,
     pub(crate) share_phase: SharePhase,
     pub(crate) share_setup: Option<ui_share::Setup>,
     pub(crate) share_config: screen_share::Config,
@@ -300,11 +352,13 @@ impl App {
             preferences,
             settings_page: None,
             settings_error: None,
+            desktop: desktop::Desktop::default(),
             sound_player: sounds::SoundPlayer::default(),
             voice_sounds: sounds::VoiceSounds::default(),
             recent_alerts: sounds::RecentAlerts::default(),
             stream_watchers: HashSet::new(),
             account_presence: None,
+            notifications: notifications::State::default(),
             gif_picker: gifs::Picker::default(),
             gif_assets: gifs::MediaCache::default(),
             runtime: Runtime::new()?,
@@ -316,6 +370,10 @@ impl App {
             socket_task: None,
             socket_control: watch::Sender::new(socket::Control::default()),
             dm_commands: None,
+            chat_commands: None,
+            unread_counts: HashMap::new(),
+            requested_reads: HashMap::new(),
+            typing: typing::Typing::default(),
             dm_call: dm_call::State::Idle,
             dm_call_deadline: None,
             voice_task: None,
@@ -341,6 +399,8 @@ impl App {
             connected_once: false,
             deleted_messages: HashSet::new(),
             saved_drafts: HashMap::new(),
+            message_actions: message_actions::State::default(),
+            attachments: attachments::Drafts::default(),
             server,
             username: String::new(),
             password: String::new(),
@@ -359,6 +419,14 @@ impl App {
             socket_ready: false,
             has_older: false,
             logging_in: false,
+            registering: false,
+            registration_invite: String::new(),
+            profile_draft: None,
+            chat_search: None,
+            chat_media: chat_media::State::default(),
+            chat_search_revision: 0,
+            space_action: None,
+            moderation: moderation::State::default(),
             loading_channels: false,
             loading_messages: false,
             sending: false,
@@ -377,6 +445,8 @@ impl App {
             watched_video: None,
             video_requested_at: None,
             video_view: None,
+            stream_viewer: ui_stream::Viewer::default(),
+            voice_chat_open: false,
             share_phase: SharePhase::Idle,
             share_setup: None,
             share_config: screen_share::Config::default(),
@@ -485,7 +555,18 @@ impl App {
         let address = self.server.clone();
         let username = self.username.trim().to_owned();
         let password = Zeroizing::new(std::mem::take(&mut self.password));
-        self.launch(async move { Update::Login(api.login(&address, &username, &password).await) });
+        let registration = self.registering;
+        let invite = registration
+            .then(|| account::invite_token(&self.registration_invite))
+            .flatten();
+        self.launch(async move {
+            Update::Login(if registration {
+                api.register(&address, &username, &password, invite.as_deref())
+                    .await
+            } else {
+                api.login(&address, &username, &password).await
+            })
+        });
     }
 
     pub(crate) fn logout(&mut self) {
@@ -497,18 +578,29 @@ impl App {
     }
 
     fn clear_active_session(&mut self) {
+        self.attachments = attachments::Drafts::default();
         self.leave_voice();
         self.dm_commands = None;
+        self.chat_commands = None;
+        self.unread_counts.clear();
+        self.requested_reads.clear();
+        self.typing = typing::Typing::default();
         self.dm_call = dm_call::State::Idle;
         self.dm_call_deadline = None;
         self.audio_loading = false;
         self.audio_error = None;
         self.settings_page = None;
+        self.profile_draft = None;
+        self.chat_search = None;
+        self.chat_media = chat_media::State::default();
+        self.space_action = None;
+        self.moderation = moderation::State::default();
         self.settings_error = None;
         self.sound_player.stop();
         self.voice_sounds = sounds::VoiceSounds::default();
         self.recent_alerts = sounds::RecentAlerts::default();
         self.account_presence = None;
+        self.notifications = notifications::State::default();
         self.gif_picker = gifs::Picker::default();
         self.gif_assets = gifs::MediaCache::default();
         let previous = std::mem::replace(
@@ -533,6 +625,7 @@ impl App {
         self.messages.clear();
         self.deleted_messages.clear();
         self.saved_drafts.clear();
+        self.message_actions = message_actions::State::default();
         self.draft.clear();
         self.status = None;
         self.socket_ready = false;
@@ -630,10 +723,11 @@ impl App {
     }
 
     pub(crate) fn show_text_view(&mut self) {
-        self.viewing_voice = false;
-        if self.watched_video.is_some() {
-            self.watch_video(None);
+        if self.viewing_voice {
+            self.stream_viewer.minimized = false;
         }
+        self.viewing_voice = false;
+        self.set_stream_fullscreen(false);
     }
 
     fn begin_voice(&mut self, channel: String, space: Option<String>) {
@@ -727,6 +821,9 @@ impl App {
         self.watched_video = None;
         self.video_requested_at = None;
         self.video_view = None;
+        self.set_stream_fullscreen(false);
+        self.stream_viewer = ui_stream::Viewer::default();
+        self.voice_chat_open = false;
         self.voice_revision += 1;
         self.voice_active = false;
         self.voice_channel = None;
@@ -1004,10 +1101,68 @@ impl App {
         }
         self.video_view = None;
         self.video_requested_at = target.as_ref().map(|_| std::time::Instant::now());
-        self.watched_video = target.clone();
-        if let Some(control) = &self.videos_control {
-            control.send_replace(target);
+        self.watched_video = target;
+        self.stream_viewer.playback = voice::VideoPlayback::default();
+        self.stream_viewer.minimized = false;
+        if self.watched_video.is_none() {
+            self.set_stream_fullscreen(false);
         }
+        self.sync_video_playback();
+    }
+
+    pub(crate) fn sync_video_playback(&self) {
+        if let Some(control) = &self.videos_control {
+            let request = self
+                .watched_video
+                .clone()
+                .map(|target| voice::VideoRequest {
+                    target,
+                    playback: self.stream_viewer.playback,
+                });
+            control.send_if_modified(|previous| {
+                if *previous == request {
+                    return false;
+                }
+                *previous = request;
+                true
+            });
+        }
+    }
+
+    pub(crate) fn set_stream_fullscreen(&mut self, fullscreen: bool) {
+        if self.stream_viewer.fullscreen != fullscreen {
+            self.stream_viewer.fullscreen = fullscreen;
+            self.repaint
+                .send_viewport_cmd(egui::ViewportCommand::Fullscreen(fullscreen));
+        }
+    }
+
+    pub(crate) fn toggle_voice_chat(&mut self) {
+        let Some(channel) = self.voice_channel.clone() else {
+            return;
+        };
+        let kind = if self.voice_is_space() {
+            ChatKind::Channel
+        } else {
+            ChatKind::Direct
+        };
+        if self.voice_chat_visible() {
+            self.voice_chat_open = false;
+        } else {
+            self.viewing_voice = true;
+            self.voice_chat_open = true;
+            self.select_chat(channel, kind);
+        }
+    }
+
+    pub(crate) fn voice_chat_visible(&self) -> bool {
+        self.viewing_voice
+            && self.voice_chat_open
+            && self
+                .selected_channel
+                .as_ref()
+                .is_some_and(|id| self.voice_channel.as_ref() == Some(id))
+            && self.voice_is_space() == (self.chat_kind == ChatKind::Channel)
     }
 
     pub(crate) fn camera_button(&mut self, ui: &mut egui::Ui) {
@@ -1231,7 +1386,40 @@ impl App {
         self.launch(async move { Update::Spaces(api.spaces(&session).await) });
     }
 
+    pub(crate) fn unread_count(&self, channel: &str) -> u32 {
+        self.unread_counts.get(channel).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn acknowledge_visible_chat(&mut self) {
+        let (Some(channel), Some(last), Some(commands)) = (
+            self.selected_channel.as_ref(),
+            self.messages.last(),
+            self.chat_commands.as_ref(),
+        ) else {
+            return;
+        };
+        if last.channel_id != *channel
+            || !last.id.bytes().all(|byte| byte.is_ascii_digit())
+            || self.requested_reads.get(channel) == Some(&last.id)
+        {
+            return;
+        }
+        if commands
+            .try_send(socket::ChatCommand::Ack {
+                channel: channel.clone(),
+                message: last.id.clone(),
+            })
+            .is_ok()
+        {
+            self.requested_reads
+                .insert(channel.clone(), last.id.clone());
+        }
+    }
+
     fn switch_channel(&mut self, channel: Option<String>, kind: ChatKind) {
+        self.typing = typing::Typing::default();
+        self.chat_search = None;
+        self.message_actions.switched_chat();
         if let Some(previous) = self.selected_channel.take() {
             let draft = std::mem::take(&mut self.draft);
             if !draft.is_empty() {
@@ -1375,7 +1563,15 @@ impl App {
     }
 
     pub(crate) fn send_chat_text(&mut self, text: String, clear_draft: bool) {
-        if self.sending || text.trim().is_empty() {
+        if self.sending || (clear_draft && !self.can_send_attachments()) {
+            return;
+        }
+        let attachments = if clear_draft {
+            self.ready_attachment_ids()
+        } else {
+            Vec::new()
+        };
+        if text.trim().is_empty() && attachments.is_empty() {
             return;
         }
         if text.encode_utf16().count() > MESSAGE_LIMIT {
@@ -1391,12 +1587,21 @@ impl App {
         self.status = None;
         self.sending = true;
         let kind = self.chat_kind;
+        let reply_to_id = self
+            .message_actions
+            .reply_to(kind, &channel)
+            .map(str::to_owned);
         let api = self.api.clone();
         self.launch(async move {
+            let outgoing = message_actions::Outgoing {
+                content: &text,
+                attachments: &attachments,
+                reply_to_id: reply_to_id.as_deref(),
+            };
             let result = match kind {
-                ChatKind::Channel => api.send(&session, &channel, &text).await,
+                ChatKind::Channel => api.send(&session, &channel, outgoing).await,
                 ChatKind::Direct => api
-                    .send_direct(&session, &channel, &text)
+                    .send_direct(&session, &channel, outgoing)
                     .await
                     .map(ChatMessage::from),
             };
@@ -1405,6 +1610,8 @@ impl App {
                 channel,
                 text,
                 clear_draft,
+                reply_to_id,
+                attachments,
                 result,
             }
         });
@@ -1433,6 +1640,8 @@ impl App {
     }
 
     fn delete_message(&mut self, channel_id: &str, message_id: String) {
+        self.message_actions
+            .clear_reply(self.chat_kind, channel_id, &message_id);
         if self.selected_channel.as_deref() == Some(channel_id) {
             self.messages.retain(|message| message.id != message_id);
             self.deleted_messages.insert(message_id);
@@ -1460,12 +1669,18 @@ impl App {
         match event {
             socket::Event::Ready {
                 commands,
+                reads,
+                unread,
                 voice,
                 spaces,
             } => {
                 self.socket_ready = true;
                 self.dm_commands = Some(commands);
+                self.chat_commands = Some(reads);
+                self.unread_counts = unread;
+                self.requested_reads.clear();
                 self.voice_roster.reset(voice, spaces);
+                self.load_notifications();
                 self.sync_voice();
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
                     self.load_direct_channels();
@@ -1484,10 +1699,25 @@ impl App {
                 }
                 self.connected_once = true;
             }
+            socket::Event::Unread(counts) => {
+                for (channel, count) in counts {
+                    if count == 0 {
+                        self.unread_counts.remove(&channel);
+                    } else {
+                        self.unread_counts.insert(channel, count);
+                    }
+                }
+            }
+            socket::Event::Typing {
+                channel,
+                user,
+                name,
+            } => self.apply_typing(channel, user, name),
             socket::Event::Reconnecting => {
                 self.socket_ready = false;
                 self.voice_roster = voice_roster::VoiceRoster::default();
                 self.dm_commands = None;
+                self.chat_commands = None;
                 self.drop_dm_call();
                 self.stop_screen_share();
                 self.camera.stop();
@@ -1502,11 +1732,13 @@ impl App {
                     self.upsert_message(message);
                 }
             }
+            socket::Event::Reaction(change) => self.apply_message_reaction(change),
+            socket::Event::NotificationSetting(setting) => self.notifications.receive(setting),
             socket::Event::Received(message) => {
                 self.realtime_message_sound(
                     &message.id,
                     &message.user_id,
-                    false,
+                    Some(&message.channel_id),
                     &message.content,
                     message.mention_everyone,
                     &message.mention_role_ids,
@@ -1650,7 +1882,7 @@ impl App {
         &mut self,
         id: &str,
         author: &str,
-        direct: bool,
+        channel: Option<&str>,
         content: &str,
         everyone: bool,
         roles: &[String],
@@ -1661,23 +1893,32 @@ impl App {
         if self.quiet_alerts() || user.id == author {
             return;
         }
-        let role = self
-            .space_details
-            .as_ref()
-            .and_then(|details| {
-                details
-                    .members
-                    .iter()
-                    .find(|member| member.user_id == user.id)
-            })
-            .is_some_and(|member| member.has_any_role(roles));
-        if (direct
-            || self.preferences.all_message_sounds
-            || everyone
-            || role
-            || content.contains(&format!("<@{}>", user.id)))
-            && self.recent_alerts.insert(id)
-        {
+        let alert = channel.is_none_or(|channel| {
+            let space = self.voice_roster.space_for_channel(channel);
+            let role = self
+                .space_details
+                .as_ref()
+                .filter(|details| Some(details.id.as_str()) == space)
+                .and_then(|details| {
+                    details
+                        .members
+                        .iter()
+                        .find(|member| member.user_id == user.id)
+                })
+                .is_some_and(|member| member.has_any_role(roles));
+            self.notifications.play_channel_sound(
+                space,
+                channel,
+                chrono::Utc::now().timestamp_millis(),
+                self.preferences.all_message_sounds,
+                notifications::Mentions {
+                    direct: content.contains(&format!("<@{}>", user.id)),
+                    everyone,
+                    role,
+                },
+            )
+        });
+        if alert && self.recent_alerts.insert(id) {
             self.play_sound(sounds::Cue::Message);
         }
     }
@@ -1744,6 +1985,14 @@ impl App {
 
     fn apply(&mut self, update: Update) {
         match update {
+            Update::NotificationList { revision, result } => {
+                self.apply_notification_list(revision, result)
+            }
+            Update::NotificationSaved { target, result } => {
+                self.apply_notification_save(target, result)
+            }
+            Update::Attachment(event) => self.apply_attachment(event),
+            Update::ChatStickers(result) => self.apply_chat_stickers(result),
             Update::AudioDevices(result) => {
                 self.audio_loading = false;
                 match result {
@@ -1752,8 +2001,13 @@ impl App {
                 }
             }
             Update::Direct(update) => self.apply_direct_update(update),
+            Update::GroupDm(update) => self.apply_group_dm(update),
             Update::Social(result) => self.apply_social(result),
             Update::SocialChanged { sent, result } => self.apply_social_change(sent, result),
+            Update::ProfileSaved(result) => self.apply_profile_change(result),
+            Update::SearchChat { revision, result } => self.apply_chat_search(revision, result),
+            Update::SpaceAction(result) => self.apply_space_action(result),
+            Update::Moderation(update) => self.apply_moderation(update),
             update @ (Update::Login(_) | Update::RestoredSession(_)) => {
                 let restored = matches!(update, Update::RestoredSession(_));
                 let result = match update {
@@ -1772,6 +2026,8 @@ impl App {
                             }
                         });
                         self.session = Some(session);
+                        self.registering = false;
+                        zeroize::Zeroize::zeroize(&mut self.registration_invite);
                         self.reconnect();
                         if let Some(session) = self.session.clone() {
                             let api = self.api.clone();
@@ -1912,24 +2168,35 @@ impl App {
                     Ok(page) => self.merge_history(page, older),
                     Err(error) => self.report(error),
                 }
+                self.apply_pending_reactions();
             }
             Update::Sent {
                 kind,
                 channel,
                 text,
                 clear_draft,
+                reply_to_id,
+                attachments,
                 result,
             } => {
                 self.sending = false;
                 match result {
                     Ok(message) => {
+                        if let Some(reply) = reply_to_id {
+                            self.message_actions.clear_reply(kind, &channel, &reply);
+                        }
+                        if !attachments.is_empty() {
+                            self.remove_sent_attachments(kind, &channel, &attachments);
+                        }
                         if self.chat_kind == kind
                             && self.selected_channel.as_deref() == Some(&channel)
                         {
                             if clear_draft && self.draft == text {
                                 self.draft.clear();
                             }
-                            self.upsert_message(message);
+                            if !self.messages.iter().any(|row| row.id == message.id) {
+                                self.upsert_message(message);
+                            }
                         } else if clear_draft {
                             let previous = (kind, channel);
                             if self.saved_drafts.get(&previous) == Some(&text) {
@@ -1943,6 +2210,7 @@ impl App {
                     Err(error) => self.report(error),
                 }
             }
+            Update::MessageMutation(update) => self.apply_message_mutation(update),
             Update::Socket { revision, event } if revision == self.socket_revision => {
                 self.update_socket(event);
             }
@@ -1977,13 +2245,20 @@ impl eframe::App for App {
         self.poll_dm_call(ctx);
         ui::render(ctx, self);
         ui_settings::render(ctx, self);
+        space_actions::render(ctx, self);
+        moderation::render(ctx, self);
+        chat_search::render(ctx, self);
+        group_dm::render(ctx, self);
         ui_gifs::render(ctx, self);
+        chat_media::render(ctx, self);
+        message_actions::show_dialog(ctx, self);
         let room = self
             .media_room
             .clone()
             .filter(|_| self.socket_ready && !self.permission_muted);
         self.camera.menu(ctx, self.runtime.handle(), room);
         self.launch_screen_picker(frame);
+        self.launch_attachment_picker(frame);
         self.update_audio_cues();
     }
 
@@ -2041,6 +2316,13 @@ fn main() -> eframe::Result<()> {
             viewport,
             ..Default::default()
         },
-        Box::new(|context| Ok(Box::new(App::new(&context.egui_ctx)?))),
+        Box::new(|context| {
+            if std::env::args_os().any(|arg| arg == "--hidden") {
+                context
+                    .egui_ctx
+                    .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            Ok(Box::new(App::new(&context.egui_ctx)?))
+        }),
     )
 }

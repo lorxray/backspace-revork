@@ -1,4 +1,4 @@
-use std::{future::Future, time::Duration};
+use std::{collections::HashMap, future::Future, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
@@ -21,12 +21,21 @@ use crate::ui_roster::{Member, Presence};
 use crate::voice_roster::{self, Snapshot};
 
 pub(crate) enum Event {
+    NotificationSetting(crate::notifications::Setting),
     Ready {
         commands: mpsc::Sender<dm_call::Command>,
+        reads: mpsc::Sender<ChatCommand>,
+        unread: HashMap<String, u32>,
         voice: Snapshot,
         spaces: Vec<voice_roster::SpaceChannels>,
     },
     Reconnecting,
+    Unread(HashMap<String, u32>),
+    Typing {
+        channel: String,
+        user: String,
+        name: Option<String>,
+    },
     AuthenticationFailed,
     Changed(ChatMessage),
     Received(ChatMessage),
@@ -34,6 +43,7 @@ pub(crate) enum Event {
         channel_id: String,
         message_id: String,
     },
+    Reaction(crate::message_actions::ReactionChange),
     Direct(DirectEvent),
     SocialChanged,
     DirectCall(dm_call::Event),
@@ -79,6 +89,52 @@ pub(crate) enum Event {
     },
 }
 
+pub(crate) enum ChatCommand {
+    Ack {
+        channel: String,
+        message: String,
+    },
+    Reaction {
+        message_id: String,
+        emoji: String,
+        remove: bool,
+    },
+    Typing {
+        channel: String,
+        direct: bool,
+    },
+}
+
+impl ChatCommand {
+    fn frame(self) -> serde_json::Value {
+        match self {
+            Self::Typing {
+                channel,
+                direct: true,
+            } => json!({"type": "dm_typing_start", "dmChannelId": channel}),
+            Self::Typing {
+                channel,
+                direct: false,
+            } => json!({"type": "typing_start", "channelId": channel}),
+            Self::Ack { channel, message } => {
+                json!({"type": "channel_ack", "channelId": channel, "messageId": message})
+            }
+            Self::Reaction {
+                message_id,
+                emoji,
+                remove,
+            } => {
+                let kind = if remove {
+                    "reaction_remove"
+                } else {
+                    "reaction_add"
+                };
+                json!({"type": kind, "messageId": message_id, "emoji": emoji})
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Restriction {
     Mute,
@@ -105,11 +161,28 @@ pub(crate) struct Control {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
+    NotificationSettingsUpdated {
+        setting: crate::notifications::Setting,
+    },
     Ready {
         #[serde(flatten)]
         voice: Snapshot,
         #[serde(default)]
         spaces: Vec<voice_roster::SpaceChannels>,
+        #[serde(rename = "unreadCounts", default)]
+        unread: HashMap<String, u32>,
+    },
+    ChannelUnreadCount {
+        counts: HashMap<String, u32>,
+    },
+    #[serde(alias = "dm_typing", alias = "dm_typing_stop")]
+    Typing {
+        #[serde(rename = "channelId", alias = "dmChannelId")]
+        channel: String,
+        #[serde(rename = "userId")]
+        user: String,
+        #[serde(rename = "username")]
+        name: Option<String>,
     },
     Error,
     MessageCreated {
@@ -123,6 +196,17 @@ enum Frame {
         channel_id: String,
         #[serde(rename = "messageId")]
         message_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReactionAdded {
+        message_id: String,
+        reaction: crate::message_actions::Reaction,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReactionRemoved {
+        message_id: String,
+        user_id: String,
+        emoji: String,
     },
     #[serde(rename_all = "camelCase")]
     PresenceUpdate {
@@ -296,6 +380,7 @@ where
     let mut ready = false;
     let mut presence = None;
     let (commands, mut pending_commands) = mpsc::channel::<dm_call::Command>(16);
+    let (reads, mut pending_reads) = mpsc::channel::<ChatCommand>(32);
     let mut heartbeat = interval(Duration::from_secs(20));
     heartbeat.tick().await;
     let ready_deadline = sleep(Duration::from_secs(12));
@@ -303,6 +388,12 @@ where
     loop {
         let item = tokio::select! {
             item = socket.next() => item,
+            Some(command) = pending_reads.recv(), if ready => {
+                if send_frame(&mut socket, command.frame()).await.is_err() {
+                    return retry(true);
+                }
+                continue;
+            }
             Some(command) = pending_commands.recv(), if ready => {
                 // Flush a pending channel leave before a DM command binds this socket
                 // to a different room. Commands remain scoped to this connection.
@@ -354,7 +445,11 @@ where
         };
         let event = match item {
             Message::Text(text) => match serde_json::from_str::<Frame>(&text) {
-                Ok(Frame::Ready { voice, spaces }) if !ready => {
+                Ok(Frame::Ready {
+                    voice,
+                    spaces,
+                    unread,
+                }) if !ready => {
                     ready = true;
                     let state = control.borrow_and_update().clone();
                     if state.close {
@@ -369,6 +464,8 @@ where
                     }
                     Event::Ready {
                         commands: commands.clone(),
+                        reads: reads.clone(),
+                        unread,
                         voice,
                         spaces,
                     }
@@ -378,6 +475,19 @@ where
                     return Outcome::Done;
                 }
                 Ok(Frame::MessageCreated { message }) if ready => Event::Received(message),
+                Ok(Frame::NotificationSettingsUpdated { setting }) if ready => {
+                    Event::NotificationSetting(setting)
+                }
+                Ok(Frame::ChannelUnreadCount { counts }) if ready => Event::Unread(counts),
+                Ok(Frame::Typing {
+                    channel,
+                    user,
+                    name,
+                }) if ready => Event::Typing {
+                    channel,
+                    user,
+                    name,
+                },
                 Ok(Frame::MessageUpdated { message }) if ready => Event::Changed(message),
                 Ok(Frame::MessageDeleted {
                     channel_id,
@@ -386,6 +496,23 @@ where
                     channel_id,
                     message_id,
                 },
+                Ok(Frame::ReactionAdded {
+                    message_id,
+                    reaction,
+                }) if ready => Event::Reaction(crate::message_actions::ReactionChange {
+                    message_id,
+                    reaction,
+                    remove: false,
+                }),
+                Ok(Frame::ReactionRemoved {
+                    message_id,
+                    user_id,
+                    emoji,
+                }) if ready => Event::Reaction(crate::message_actions::ReactionChange {
+                    message_id,
+                    reaction: crate::message_actions::Reaction { user_id, emoji },
+                    remove: true,
+                }),
                 Ok(Frame::PresenceUpdate { user_id, status }) if ready => {
                     Event::Presence { user_id, status }
                 }

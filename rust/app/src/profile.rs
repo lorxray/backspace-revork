@@ -29,6 +29,7 @@ pub(crate) struct Preferences {
     pub(crate) audio: Selection,
     pub(crate) sound_effects: u16,
     pub(crate) all_message_sounds: bool,
+    pub(crate) start_minimized: bool,
     pub(crate) recent_voice_gifs: Vec<String>,
 }
 
@@ -43,6 +44,7 @@ impl Default for Preferences {
             audio: Selection::default(),
             sound_effects: 100,
             all_message_sounds: false,
+            start_minimized: false,
             recent_voice_gifs: Vec::new(),
         }
     }

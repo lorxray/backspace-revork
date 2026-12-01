@@ -23,11 +23,14 @@ const HOVER: Color32 = Color32::from_rgb(40, 40, 48);
 pub(crate) struct SpaceDetails {
     pub(crate) id: String,
     pub(crate) owner_id: String,
+    pub(crate) my_permissions: Option<String>,
     owner_title: Option<String>,
     #[serde(default)]
     pub(crate) categories: Vec<ChannelCategory>,
     #[serde(default)]
     pub(crate) members: Vec<Member>,
+    #[serde(default)]
+    pub(crate) roles: Vec<Role>,
     #[serde(default)]
     pub(crate) channels: Vec<Channel>,
 }
@@ -94,11 +97,12 @@ impl Presence {
 }
 
 #[derive(Deserialize)]
-struct Role {
-    id: String,
-    name: String,
+pub(crate) struct Role {
+    pub(crate) id: String,
+    pub(crate) name: String,
     color: String,
-    position: i32,
+    pub(crate) position: i32,
+    pub(crate) permissions: Option<String>,
 }
 
 fn hex_color(color: &str) -> Option<Color32> {
@@ -111,6 +115,20 @@ fn hex_color(color: &str) -> Option<Color32> {
 }
 
 impl Member {
+    pub(crate) fn has_role(&self, id: &str) -> bool {
+        self.roles.iter().any(|role| role.id == id)
+    }
+
+    pub(crate) fn top_role_position(&self, space: &str) -> i32 {
+        self.roles
+            .iter()
+            .filter(|role| role.id != space)
+            .map(|role| role.position)
+            .max()
+            .unwrap_or(0)
+            .max(0)
+    }
+
     pub(crate) fn has_any_role(&self, ids: &[String]) -> bool {
         self.roles.iter().any(|role| ids.contains(&role.id))
     }
@@ -202,6 +220,11 @@ fn groups(details: &SpaceDetails) -> Vec<Group<'_>> {
     groups
 }
 
+enum ProfileAction {
+    Contact,
+    Moderate,
+}
+
 pub(crate) fn render(ui: &mut Ui, app: &mut App) {
     let Some(details) = &app.space_details else {
         ui.vertical_centered(|ui| {
@@ -215,7 +238,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         return;
     };
 
-    let mut contact = None;
+    let mut action = None;
     ScrollArea::vertical()
         .id_salt(("space-members", &details.id))
         .auto_shrink([false, false])
@@ -241,21 +264,28 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
                     });
                     ui.add_space(4.0);
                     for member in group.members {
-                        if member_row(ui, app, member, member.user_id == details.owner_id) {
-                            contact = Some(member.user_id.clone());
+                        if let Some(selected) =
+                            member_row(ui, app, member, member.user_id == details.owner_id)
+                        {
+                            action = Some((member.user_id.clone(), selected));
                         }
                     }
                     ui.add_space(16.0);
                 }
             });
         });
-    if let Some(user_id) = contact {
-        app.show_direct();
-        app.open_direct_chat(user_id);
+    if let Some((user_id, action)) = action {
+        match action {
+            ProfileAction::Contact => {
+                app.show_direct();
+                app.open_direct_chat(user_id);
+            }
+            ProfileAction::Moderate => app.open_moderation(user_id),
+        }
     }
 }
 
-fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
+fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> Option<ProfileAction> {
     let status = member.user.status;
     let custom_status = member
         .user
@@ -334,10 +364,10 @@ fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
                 .corner_radius(12),
         )
         .show(|ui| profile(ui, app, member, is_owner))
-        .is_some_and(|profile| profile.inner)
+        .and_then(|profile| profile.inner)
 }
 
-fn profile(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
+fn profile(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> Option<ProfileAction> {
     let width = (ui.ctx().content_rect().width() - 24.0).clamp(200.0, 340.0);
     ui.set_width(width);
     let (header, _) = ui.allocate_exact_size(vec2(width, 132.0), Sense::hover());
@@ -379,7 +409,12 @@ fn profile(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
         .inner
 }
 
-fn profile_details(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> bool {
+fn profile_details(
+    ui: &mut Ui,
+    app: &App,
+    member: &Member,
+    is_owner: bool,
+) -> Option<ProfileAction> {
     let account = &member.user.account;
     ui.add(
         egui::Label::new(
@@ -447,6 +482,18 @@ fn profile_details(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> b
             .clicked();
     if contact {
         ui.close();
+        return Some(ProfileAction::Contact);
     }
-    contact
+    if crate::moderation::available(app, member)
+        && ui
+            .add_sized(
+                vec2(ui.available_width(), 31.0),
+                egui::Button::new("Управление участником"),
+            )
+            .clicked()
+    {
+        ui.close();
+        return Some(ProfileAction::Moderate);
+    }
+    None
 }

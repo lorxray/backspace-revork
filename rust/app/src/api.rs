@@ -58,6 +58,10 @@ pub struct User {
     pub home_instance: Option<String>,
     pub home_user_id: Option<String>,
     pub(crate) status: Option<String>,
+    pub(crate) bio: Option<String>,
+    pub(crate) custom_status: Option<String>,
+    #[serde(default)]
+    pub(crate) is_admin: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -91,6 +95,13 @@ pub struct ChatMessage {
     pub user_id: String,
     pub user: Option<User>,
     pub created_at: i64,
+    #[serde(default, rename = "type")]
+    pub(crate) kind: crate::message_actions::MessageKind,
+    pub(crate) edited_at: Option<i64>,
+    pub(crate) reply_to_id: Option<String>,
+    pub(crate) reply_to: Option<crate::message_actions::ReplyPreview>,
+    #[serde(default)]
+    pub(crate) reactions: Vec<crate::message_actions::Reaction>,
     #[serde(default)]
     pub(crate) attachments: Vec<Attachment>,
     #[serde(default)]
@@ -100,9 +111,13 @@ pub struct ChatMessage {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Attachment {
     pub(crate) filename: Option<String>,
     pub(crate) mimetype: Option<String>,
+    pub(crate) original_name: Option<String>,
+    pub(crate) size: Option<u64>,
+    pub(crate) thumbnail_filename: Option<String>,
 }
 
 fn nullable_content<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -234,11 +249,39 @@ impl Api {
         username: &str,
         password: &str,
     ) -> Result<Session, ApiError> {
+        self.authenticate(
+            address,
+            "login",
+            json!({ "username": username, "password": password }),
+        )
+        .await
+    }
+
+    pub(crate) async fn register(
+        &self,
+        address: &str,
+        username: &str,
+        password: &str,
+        invite: Option<&str>,
+    ) -> Result<Session, ApiError> {
+        let mut body = json!({ "username": username, "password": password });
+        if let Some(invite) = invite {
+            body["inviteToken"] = json!(invite);
+        }
+        self.authenticate(address, "register", body).await
+    }
+
+    async fn authenticate(
+        &self,
+        address: &str,
+        method: &str,
+        body: serde_json::Value,
+    ) -> Result<Session, ApiError> {
         let origin = self.verify_instance(address).await?;
         let response: LoginResponse = read_json(
             self.requests
-                .post(endpoint(&origin, ["api", "auth", "login"])?)
-                .json(&json!({ "username": username, "password": password })),
+                .post(endpoint(&origin, ["api", "auth", method])?)
+                .json(&body),
         )
         .await?;
         Ok(Session {
@@ -309,7 +352,7 @@ impl Api {
         &self,
         session: &Session,
         channel_id: &str,
-        content: &str,
+        outgoing: crate::message_actions::Outgoing<'_>,
     ) -> Result<ChatMessage, ApiError> {
         read_json(
             self.authorized(
@@ -317,7 +360,7 @@ impl Api {
                 Method::POST,
                 ["api", "channels", channel_id, "messages"],
             )?
-            .json(&json!({ "content": content })),
+            .json(&outgoing),
         )
         .await
     }
@@ -429,7 +472,10 @@ fn endpoint<'a>(
     Ok(url)
 }
 
-async fn limited_body(mut response: Response, limit: usize) -> Result<Vec<u8>, ApiError> {
+pub(crate) async fn limited_body(
+    mut response: Response,
+    limit: usize,
+) -> Result<Vec<u8>, ApiError> {
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > limit - bytes.len() {
@@ -440,7 +486,7 @@ async fn limited_body(mut response: Response, limit: usize) -> Result<Vec<u8>, A
     Ok(bytes)
 }
 
-async fn checked_response(request: RequestBuilder) -> Result<Response, ApiError> {
+pub(crate) async fn checked_response(request: RequestBuilder) -> Result<Response, ApiError> {
     let response = request
         .header(reqwest::header::ACCEPT, "application/json")
         .send()

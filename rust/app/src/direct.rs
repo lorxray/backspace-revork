@@ -10,6 +10,7 @@ use crate::{App, ChatKind, Update as AppUpdate};
 pub(crate) struct DirectChannel {
     pub(crate) id: String,
     pub(crate) name: Option<String>,
+    pub(crate) owner_id: Option<String>,
     pub(crate) members: Vec<User>,
     pub(crate) created_at: i64,
     #[cfg(test)]
@@ -72,22 +73,19 @@ pub(crate) struct DirectMessage {
     pub(crate) user_id: String,
     pub(crate) user: Option<User>,
     pub(crate) created_at: i64,
+    edited_at: Option<i64>,
+    reply_to_id: Option<String>,
+    reply_to: Option<crate::message_actions::ReplyPreview>,
+    #[serde(default)]
+    reactions: Vec<crate::message_actions::Reaction>,
     #[serde(default)]
     attachments: Vec<crate::api::Attachment>,
     content: Option<String>,
     #[serde(default, rename = "type")]
-    kind: DirectMessageKind,
+    kind: crate::message_actions::MessageKind,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum DirectMessageKind {
-    #[default]
-    User,
-    System,
-    #[serde(other)]
-    Other,
-}
+use crate::message_actions::MessageKind as DirectMessageKind;
 
 impl DirectMessage {
     fn order_key(&self) -> (i64, usize, &str) {
@@ -105,7 +103,11 @@ impl DirectMessage {
 
 impl From<DirectMessage> for ChatMessage {
     fn from(message: DirectMessage) -> Self {
-        let content = message.display_content().to_owned();
+        let content = if matches!(message.kind, DirectMessageKind::User) {
+            message.content.clone().unwrap_or_default()
+        } else {
+            message.display_content().to_owned()
+        };
         Self {
             id: message.id,
             channel_id: message.dm_channel_id,
@@ -113,6 +115,11 @@ impl From<DirectMessage> for ChatMessage {
             user_id: message.user_id,
             user: message.user,
             created_at: message.created_at,
+            kind: message.kind,
+            edited_at: message.edited_at,
+            reply_to_id: message.reply_to_id,
+            reply_to: message.reply_to,
+            reactions: message.reactions,
             attachments: message.attachments,
             mention_everyone: false,
             mention_role_ids: Vec::new(),
@@ -149,6 +156,7 @@ pub(crate) enum DirectEvent {
 
 #[derive(Default)]
 pub(crate) struct Directory {
+    pub(crate) groups: crate::group_dm::State,
     pub(crate) social: crate::social::Social,
     pub(crate) channels: Vec<DirectChannel>,
     pub(crate) query: String,
@@ -373,7 +381,7 @@ impl App {
                     self.realtime_message_sound(
                         &message.id,
                         &message.user_id,
-                        true,
+                        None,
                         message.display_content(),
                         false,
                         &[],
@@ -496,7 +504,7 @@ impl Api {
         &self,
         session: &Session,
         dm_channel_id: &str,
-        content: &str,
+        outgoing: crate::message_actions::Outgoing<'_>,
     ) -> Result<DirectMessage, ApiError> {
         read_json(
             self.authorized(
@@ -504,7 +512,7 @@ impl Api {
                 Method::POST,
                 ["api", "dm", dm_channel_id, "messages"],
             )?
-            .json(&json!({ "content": content })),
+            .json(&outgoing),
         )
         .await
     }
@@ -658,7 +666,11 @@ mod tests {
         );
 
         let sent = api
-            .send_direct(&first, &direct.id, "  Первое локальное сообщение  ")
+            .send_direct(
+                &first,
+                &direct.id,
+                crate::message_actions::Outgoing::plain("  Первое локальное сообщение  "),
+            )
             .await
             .expect("send a local DM");
         assert_eq!(sent.display_content(), "Первое локальное сообщение");
@@ -682,7 +694,11 @@ mod tests {
         );
 
         let reply = api
-            .send_direct(&peer, &direct.id, "Локальный ответ")
+            .send_direct(
+                &peer,
+                &direct.id,
+                crate::message_actions::Outgoing::plain("Локальный ответ"),
+            )
             .await
             .expect("send from the other member");
         let latest = api

@@ -15,6 +15,9 @@ message history and live messages. Enter sends and Shift+Enter inserts a line
 break. The application remembers the last server and local settings under
 `%LOCALAPPDATA%\BackspaceNative`. Windows DPAPI protects the saved session.
 Use **Настройки → Моя учётная запись** to turn off saved sign-in or sign out.
+Sign-in also offers registration on the selected server. Edit your display
+name, bio, and status under the account settings. The **Приложение** page
+controls Windows autostart for the current executable.
 
 The desktop layout follows Backspace's WebView client. Use the left rail to
 switch spaces or open direct messages. The channel sidebar shows categories
@@ -36,6 +39,9 @@ effects volume and a test cue. The
 call panel shows microphone permission and device errors. The channel sidebar
 shows participants and their uploaded avatars even before you join a voice
 channel. The chat icon in the voice channel row opens its text chat.
+The space rail can create a space or join by invite, and the menu next to a
+space title exposes creation of channels and categories and copying invite
+links when the server grants those permissions.
 
 In a voice channel, select **Демонстрация экрана**. Choose a monitor or window,
 preview it, and use **Настройки трансляции** to select resolution, frame rate,
@@ -43,6 +49,9 @@ codec and bitrate before starting. System audio is available with monitor captur
 It uses Windows application loopback capture and excludes Backspace's own playback.
 Use **Смотреть стрим** on the participant's tile or in the call dock. Stopping
 the share or leaving the voice channel stops capture.
+The selected source has a live local preview. The viewer keeps the stream
+open in a movable mini-player while browsing other chats, and can open the
+voice room chat alongside the stream.
 
 Choose a camera from the call panel to broadcast through LiveKit. In
 **Видео участников**, select a camera or screen to view it.
@@ -51,6 +60,12 @@ Open **Личные сообщения** to see friends, manage requests, find a
 current server, or return to a recent conversation. Direct chat uses the same message
 composer and history navigation as text channels. Use the phone button in
 the chat header to call another account on the same server.
+The **+** button in the direct-message list creates a group from friends.
+Right-click a conversation or message to see its available actions.
+The composer supports files and clipboard images, with upload progress and
+retry. Use **Поиск** or Ctrl+F to search server history and view surrounding
+messages. The channel list displays server unread counts and the right-click
+menu offers notification sound settings for spaces and channels.
 Use **GIF** in the composer to search through a server that has Klipy enabled
 or send an HTTPS GIF URL. A voice channel's GIF is visible while connected to
 that channel. Users who can manage it can choose a Klipy category, reuse a

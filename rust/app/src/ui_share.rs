@@ -6,7 +6,7 @@ use eframe::egui::{
     vec2,
 };
 use livekit::options::VideoCodec;
-use tokio::task::JoinHandle;
+use tokio::{sync::watch, task::JoinHandle};
 
 use crate::{
     App,
@@ -29,9 +29,20 @@ pub(crate) struct Setup {
     settings: bool,
     query: String,
     selected: Option<Source>,
-    preview: Option<JoinHandle<Option<TextureHandle>>>,
+    preview: Option<Preview>,
     texture: Option<TextureHandle>,
     error: Option<String>,
+}
+
+struct Preview {
+    task: JoinHandle<()>,
+    latest: watch::Receiver<Option<egui::ColorImage>>,
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 impl Setup {
@@ -69,9 +80,7 @@ impl Setup {
     }
 
     fn cancel_preview(&mut self) {
-        if let Some(task) = self.preview.take() {
-            task.abort();
-        }
+        self.preview = None;
         self.texture = None;
     }
 }
@@ -102,15 +111,25 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         app.share_setup = None;
         return;
     }
-    if setup
-        .preview
-        .as_ref()
-        .is_some_and(|task| task.is_finished())
-    {
-        let task = setup.preview.take().unwrap();
-        setup.texture = futures_util::FutureExt::now_or_never(task)
-            .and_then(Result::ok)
-            .flatten();
+    if let Some(preview) = &mut setup.preview {
+        if preview.latest.has_changed().unwrap_or(true) {
+            if let Some(image) = preview.latest.borrow_and_update().clone() {
+                if let Some(texture) = &mut setup.texture {
+                    texture.set(image, egui::TextureOptions::LINEAR);
+                } else {
+                    setup.texture = Some(ctx.load_texture(
+                        "share-preview",
+                        image,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+            } else {
+                setup.texture = None;
+            }
+        }
+        if preview.task.is_finished() {
+            setup.preview = None;
+        }
     }
     let dialog = dialog(
         ctx,
@@ -140,14 +159,13 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                     setup.error = None;
                     setup.cancel_preview();
                     let ctx = ctx.clone();
-                    setup.preview = Some(app.runtime.spawn(async move {
-                        let image = preview(selection).await;
-                        let texture = image.map(|image| {
-                            ctx.load_texture("share-preview", image, egui::TextureOptions::LINEAR)
-                        });
-                        ctx.request_repaint_after(Duration::from_millis(30));
-                        texture
-                    }));
+                    let (sender, latest) = watch::channel(None);
+                    let task = app.runtime.spawn(async move {
+                        preview(selection, &sender, &ctx).await;
+                        let _ = sender.send(None);
+                        ctx.request_repaint();
+                    });
+                    setup.preview = Some(Preview { task, latest });
                 }
                 Err(error) => setup.error = Some(error.to_string()),
             },
@@ -263,13 +281,27 @@ fn dialog(
         })
 }
 
-async fn preview(selection: ScreenSelection) -> Option<egui::ColorImage> {
-    let mut capture = selection.start(12).ok()?;
-    let frame = tokio::time::timeout(Duration::from_secs(2), capture.next_frame())
-        .await
-        .ok()?
-        .ok()??;
-    drop(capture);
+async fn preview(
+    selection: ScreenSelection,
+    sender: &watch::Sender<Option<egui::ColorImage>>,
+    ctx: &Context,
+) {
+    let Ok(mut capture) = selection.start(8) else {
+        return;
+    };
+    while let Ok(Ok(Some(frame))) =
+        tokio::time::timeout(Duration::from_secs(2), capture.next_frame()).await
+    {
+        if let Some(image) = preview_image(frame) {
+            if sender.send(Some(image)).is_err() {
+                break;
+            }
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn preview_image(frame: screen_capture::ScreenFrame) -> Option<egui::ColorImage> {
     let mut rgba = frame.bgra;
     for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);

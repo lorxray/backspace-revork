@@ -128,6 +128,10 @@ impl VoiceRoster {
         self.channels.get(channel).map_or(&[], Vec::as_slice)
     }
 
+    pub(crate) fn space_for_channel(&self, channel: &str) -> Option<&str> {
+        self.channel_spaces.get(channel).map(String::as_str)
+    }
+
     pub(crate) fn status(&self, user: &str) -> Status {
         self.statuses.get(user).copied().unwrap_or_default()
     }

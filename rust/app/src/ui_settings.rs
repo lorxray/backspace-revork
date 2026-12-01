@@ -15,6 +15,7 @@ pub(crate) enum Page {
     Account,
     Appearance,
     Voice,
+    Desktop,
 }
 
 impl Page {
@@ -23,6 +24,7 @@ impl Page {
             Self::Account => "Моя учётная запись",
             Self::Appearance => "Внешний вид",
             Self::Voice => "Голос",
+            Self::Desktop => "Приложение",
         }
     }
 }
@@ -34,7 +36,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     let available = ctx.content_rect().size();
     let width = (available.x - 68.0).clamp(240.0, 800.0);
     let height = (available.y - 66.0).clamp(174.0, 560.0);
-    let tabs = [Page::Account, Page::Appearance, Page::Voice];
+    let tabs = [Page::Account, Page::Appearance, Page::Voice, Page::Desktop];
     let mut chosen = current;
     let mut logout = false;
     let mut close = false;
@@ -190,6 +192,7 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                             });
                         });
                     }
+                    card(ui, |ui| crate::account::profile_editor(ui, app));
                     card(ui, |ui| {
                         card_title(ui, "Вход");
                         ui.checkbox(&mut app.preferences.remember, "Запоминать вход на этом ПК");
@@ -229,6 +232,7 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                         ui.checkbox(&mut app.preferences.animate, "Воспроизводить анимацию GIF");
                     });
                 }
+                Page::Desktop => card(ui, |ui| crate::desktop::render(ui, app)),
                 Page::Voice => {
                     card(ui, |ui| app.audio_settings(ui, Scope::All));
                     card(ui, |ui| {

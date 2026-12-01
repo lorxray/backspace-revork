@@ -42,8 +42,11 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
             } else {
                 "Подключение…"
             };
-            let roster = space_call && can_show_members(ui.ctx());
-            let remaining = (ui.available_width() - if roster { 185.0 } else { 145.0 }).max(50.0);
+            let roster = space_call && can_show_members(ui.ctx()) && !app.voice_chat_visible();
+            let actions_width = if roster { 100.0 } else { 60.0 };
+            let wide = ui.available_width() >= 360.0;
+            let remaining =
+                (ui.available_width() - actions_width - if wide { 125.0 } else { 0.0 }).max(40.0);
             let title_width = ui
                 .painter()
                 .layout_no_wrap(title.clone(), semibold(15.0), TEXT)
@@ -53,13 +56,15 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 [remaining.min(title_width + 3.0), 24.0],
                 eframe::egui::Label::new(RichText::new(title).font(semibold(15.0))).truncate(),
             );
-            ui.label(RichText::new(status).size(12.0).color(if connected {
-                ONLINE
-            } else {
-                SECONDARY
-            }));
-            if connected && ui.available_width() >= 50.0 {
-                let status = if ui.available_width() >= 92.0 {
+            if wide {
+                ui.label(RichText::new(status).size(12.0).color(if connected {
+                    ONLINE
+                } else {
+                    SECONDARY
+                }));
+            }
+            if connected && ui.available_width() - actions_width >= 28.0 {
+                let status = if ui.available_width() - actions_width >= 92.0 {
                     format!("{count} в звонке")
                 } else {
                     count.to_string()
@@ -67,14 +72,18 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 ui.label(RichText::new(status).size(12.0).color(SECONDARY))
                     .on_hover_text("Участники звонка");
             }
-            if roster {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if crate::ui_chat::members_button(ui, app.preferences.members) {
-                        app.preferences.members = !app.preferences.members;
-                        app.save_preferences();
-                    }
-                });
-            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .selectable_label(app.voice_chat_visible(), "Чат")
+                    .clicked()
+                {
+                    app.toggle_voice_chat();
+                }
+                if roster && crate::ui_chat::members_button(ui, app.preferences.members) {
+                    app.preferences.members = !app.preferences.members;
+                    app.save_preferences();
+                }
+            });
         },
     );
 }
