@@ -252,10 +252,10 @@ async fn share(
                 .map_err(|error| error.to_string())?
         }
     };
-    let Some(first) = first else { return Ok(()) };
-    let Some(first) = video_frame(first.width, first.height, &first.bgra, 0, config.resolution)
-    else {
-        return Err("Размер изображения выбранного источника не поддерживается.".into());
+    let first = match first {
+        Some(frame) => video_frame(frame.width, frame.height, &frame.bgra, 0, config.resolution)
+            .ok_or("Размер изображения выбранного источника не поддерживается.")?,
+        None => return Ok(()),
     };
     let loopback = if include_audio {
         let input = tokio::select! {
@@ -346,6 +346,7 @@ async fn share(
         track.unmute();
     }
     video_source.capture_frame(&first);
+    drop(first);
     tokio::select! {
         biased;
         _ = &mut *stop => return Ok(()),

@@ -4,6 +4,10 @@ Build the Windows x64 executable from this crate directory with Rust 1.97 or
 newer, MSVC and the Windows SDK. Cargo reads the MSVC static-runtime settings
 here and the LiveKit build downloads the corresponding libwebrtc archive.
 
+The build uses LiveKit 0.12.1 from `rust/vendor/livekit`. Backspace stops the screen-share transceiver on
+unpublish so WebRTC releases its encoder while the voice room stays connected.
+[Upstream source](https://github.com/livekit/rust-sdks/tree/d3946c222a6fa9e87912f3fd6264fd9d8c2f19da/livekit) · [LiveKit issue #1277](https://github.com/livekit/rust-sdks/issues/1277)
+
 ```powershell
 Set-Location rust/app
 cargo build --locked --release

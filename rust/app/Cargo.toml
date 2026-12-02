@@ -16,7 +16,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock"] }
 eframe = { version = "0.33", default-features = false, features = ["default_fonts", "glow"] }
 futures-util = { version = "0.3", features = ["sink"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-livekit = { version = "0.12.1", features = ["native-tls"] }
+# LiveKit 0.12.1 with the screen-share teardown fix for livekit/rust-sdks#1277.
+livekit = { path = "../vendor/livekit", version = "=0.12.1", features = ["native-tls"] }
 livekit-protocol = "0.9"
 raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
@@ -29,6 +30,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread
 tokio-tungstenite = { version = "0.28", features = ["native-tls"] }
 url = "2"
 zeroize = "1"
+
+[dev-dependencies]
+livekit = { path = "../vendor/livekit", features = ["__lk-e2e-test"] }
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["image-data"] }

@@ -6,3 +6,4 @@
 
 # Vendored files are verified against upstream byte-for-byte checksums.
 /site/insights/vendor/** -text
+/rust/vendor/livekit/** -text

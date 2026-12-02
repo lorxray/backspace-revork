@@ -1924,8 +1924,6 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 [[package]]
 name = "livekit"
 version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ebbe492c6e3f1483305b42e0b0d38daa4a09d01b627cd7072ad1cdad3af723bc"
 dependencies = [
  "bmrng",
  "bytes",
@@ -1976,6 +1974,7 @@ dependencies = [
  "log",
  "parking_lot",
  "prost",
+ "rand 0.9.5",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",

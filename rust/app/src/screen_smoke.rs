@@ -233,6 +233,7 @@ async fn isolated_server_native_screen_video_and_audio_round_trip() {
         let local = sender.local_participant();
         let target = VideoTarget { identity: local.identity().to_string(), source: TrackSource::Screenshare };
         let audio_source = publish_audio(&sender).await;
+        let senders_before_video = sender.publisher_senders().len();
         for codec in [VideoCodec::H264, VideoCodec::VP9] {
             let video_source = publish_video(&sender, codec).await;
             while !viewer.video_offers().iter().any(|offer| offer.target == target) {
@@ -257,6 +258,11 @@ async fn isolated_server_native_screen_video_and_audio_round_trip() {
             while viewer.video_offers().iter().any(|offer| offer.target == target) {
                 viewer.next_event().await.expect("screen removal notifications");
             }
+            time::timeout(Duration::from_secs(5), async {
+                while sender.publisher_senders().len() != senders_before_video {
+                    time::sleep(Duration::from_millis(50)).await;
+                }
+            }).await.expect("the screen sender must retire while the room and audio stay connected");
         }
         let (sender, viewer) = tokio::join!(sender.close(), viewer.close());
         sender.expect("close the screen sender");
