@@ -1,6 +1,6 @@
 import { isStickerMessage } from '../../utils/stickerMessages';
 import { StickerMessage } from './StickerMessage';
-import { useChannelPokeMenu } from './useChannelPokeMenu';
+import { useAuthorMenu } from './useAuthorMenu';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { Trans, useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -11,7 +11,7 @@ import { InlineMessageText } from './InlineMessageText';
 import { Avatar } from '../ui/Avatar';
 import { AnimatedImage } from '../ui/AnimatedImage';
 import { ProfileAvatar } from '../ui/ProfileAvatar';
-import { useContextMenuStore } from '../../stores/contextMenuStore';
+import { menuPositionFor, useContextMenuStore } from '../../stores/contextMenuStore';
 import { buildMessageMenuItems } from './messageMenuItems';
 import { useAuthStore, useSelfIdentity } from '../../stores/authStore';
 import { useChatStore } from '../../stores/chatStore';
@@ -396,7 +396,7 @@ export function Message({ message, isCompact, isFirstInGroup, previousMessageId 
   const handleContextMenu = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    openMessageMenu(e.target as HTMLElement, { x: e.clientX, y: e.clientY });
+    openMessageMenu(e.target as HTMLElement, menuPositionFor(e));
   };
 
   const handleEditSubmit = async (e: React.KeyboardEvent) => {
@@ -445,13 +445,33 @@ export function Message({ message, isCompact, isFirstInGroup, previousMessageId 
     ? { spaceId: currentSpaceId, userId: message.userId }
     : undefined;
 
-  const handleAuthorMenu = useChannelPokeMenu({ channelId: channelKey, targetUserId: message.userId,
-    origin: messageOrigin, enabled: canSendMessages && !isDmMessage && !pending });
+  const handleAuthorMenu = useAuthorMenu({
+    channelId: channelKey,
+    authorId: message.userId,
+    origin: messageOrigin,
+    isDm: isDmMessage,
+    canSend: canSendMessages && !isDeadDmThread && !pending,
+    isAuthor,
+  });
 
-  const handleUsernameClick = (e: React.MouseEvent) => {
+  const handleUsernameClick = (e: React.MouseEvent | React.KeyboardEvent) => {
     if (!message.user) return;
     e.stopPropagation();
     openUserProfile(message.user, messageOrigin, e.currentTarget.getBoundingClientRect(), undefined, authorMember);
+  };
+
+  // The name is the author's keyboard stop (the avatar beside it opens the
+  // same card and menu, so it stays out of the tab order): Enter and Space
+  // open the profile card like a click, and the menu key or Shift+F10 open
+  // the author menu like a right click.
+  const handleUsernameKeyDown = (e: React.KeyboardEvent<HTMLSpanElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      handleUsernameClick(e);
+    } else if (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey)) {
+      handleAuthorMenu(e);
+    }
   };
 
   const replyRoleColor = (msg: { userId: string }) => getMemberDisplayColor(msg.userId);
@@ -558,7 +578,14 @@ export function Message({ message, isCompact, isFirstInGroup, previousMessageId 
 
         {(isFirstInGroup || message.replyTo) && (
           <div className="flex items-baseline gap-2 mb-0.5">
-            <span onClick={handleUsernameClick} onContextMenu={handleAuthorMenu}>
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={handleUsernameClick}
+              onContextMenu={handleAuthorMenu}
+              onKeyDown={handleUsernameKeyDown}
+              className="rounded-sm focus:outline-none focus-visible:ring-2 focus-visible:ring-accent-primary/60"
+            >
               <PersonName
                 name={displayName}
                 person={displayIdentity}
