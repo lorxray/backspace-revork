@@ -1,6 +1,6 @@
 {
   "name": "@backspace/desktop",
-  "version": "1.12.0",
+  "version": "1.12.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Backspace",
@@ -23,6 +23,7 @@
     "test:watch": "vitest",
     "test:microphone-gate": "pnpm run build:ts && electron scripts/testMicrophoneGate.cjs",
     "test:screen-share-startup": "node scripts/testScreenShareStartup.cjs",
+    "test:windows-shortcut": "pnpm run build:ts && electron scripts/testPortableWindowsShortcut.cjs",
     "postinstall": "electron-rebuild -f -w uiohook-napi || node -e \"console.warn('[desktop] uiohook-napi native rebuild skipped - needs build tools (make, g++, python3). Only required to RUN the desktop app; the server, web client, and Docker image are unaffected.')\""
   },
   "dependencies": {
