@@ -23,6 +23,7 @@ enum Source {
 }
 
 pub(crate) struct Setup {
+    replacing: bool,
     monitors: Vec<Monitor>,
     windows: Vec<Window>,
     windows_tab: bool,
@@ -46,10 +47,11 @@ impl Drop for Preview {
 }
 
 impl Setup {
-    pub(crate) fn open() -> Self {
+    pub(crate) fn open(replacing: bool) -> Self {
         let monitors = screen_capture::monitors().unwrap_or_default();
         let windows = screen_capture::windows().unwrap_or_default();
         Self {
+            replacing,
             monitors,
             windows,
             windows_tab: false,
@@ -146,7 +148,8 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 let Some(source) = setup.selected else { return };
                 match setup.prepare(source) {
                     Ok(selection) => {
-                        let audio = app.share_system_audio && selection.is_monitor();
+                        let audio =
+                            audio_allowed && app.share_system_audio && selection.is_monitor();
                         app.share_setup = None;
                         app.start_screen_share(selection, audio);
                     }
@@ -259,15 +262,20 @@ fn dialog(
                 vec2(width, 37.0),
                 Layout::right_to_left(Align::Center),
                 |ui| {
-                    if ui_style::primary(ui, "Начать трансляцию", setup.selected.is_some())
-                        .clicked()
-                    {
+                    let start = if setup.replacing {
+                        "Сменить источник"
+                    } else {
+                        "Начать трансляцию"
+                    };
+                    if ui_style::primary(ui, start, setup.selected.is_some()).clicked() {
                         action = Action::Start;
                     }
                     if ui_style::tab(ui, "Отмена", false).clicked() {
                         action = Action::Close;
                     }
-                    let label = if width < 465.0 {
+                    let label = if setup.replacing {
+                        "Звук"
+                    } else if width < 465.0 {
                         "Настройки"
                     } else {
                         "Настройки трансляции"
@@ -332,18 +340,22 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
             ui.painter().with_clip_rect(rect).text(
                 rect.left_center(),
                 Align2::LEFT_CENTER,
-                "Демонстрация экрана",
+                if setup.replacing {
+                    "Сменить источник"
+                } else {
+                    "Демонстрация экрана"
+                },
                 semibold(22.0),
                 TEXT,
             );
         },
     );
-    ui.add(
-        egui::Label::new(
-            RichText::new("Выберите, что показать, настройте качество и начните.").color(SECONDARY),
-        )
-        .truncate(),
-    );
+    let hint = if setup.replacing {
+        "Текущий источник останется виден, пока новый готовится."
+    } else {
+        "Выберите, что показать, настройте качество и начните."
+    };
+    ui.add(egui::Label::new(RichText::new(hint).color(SECONDARY)).truncate());
     ui.allocate_ui_with_layout(
         vec2(width, 34.0),
         Layout::left_to_right(Align::Center),
@@ -501,56 +513,63 @@ fn options(
         .id_salt("share-options")
         .max_height(height)
         .show(ui, |ui| {
-            ui.label(RichText::new("Настройки трансляции").font(semibold(16.0)));
-            ui_style::rule(ui);
-            option_group(
-                ui,
-                "Разрешение",
-                &mut config.resolution,
-                &[
-                    (540, "540p"),
-                    (720, "720p"),
-                    (1080, "1080p"),
-                    (1440, "1440p"),
-                    (2160, "4K"),
-                    (0, "Native"),
-                ],
-            );
-            option_group(
-                ui,
-                "Частота кадров",
-                &mut config.fps,
-                &[(30, "30"), (45, "45"), (60, "60")],
-            );
-            option_group(
-                ui,
-                "Тип контента",
-                &mut config.text,
-                &[(false, "Игры"), (true, "Текст")],
-            );
-            option_group(
-                ui,
-                "Кодек",
-                &mut config.codec,
-                &[
-                    (VideoCodec::VP9, "VP9"),
-                    (VideoCodec::H264, "H264"),
-                    (VideoCodec::VP8, "VP8"),
-                ],
-            );
-            let mut manual = config.bitrate.is_some();
-            option_group(
-                ui,
-                "Битрейт",
-                &mut manual,
-                &[(false, "Авто"), (true, "Вручную")],
-            );
-            if manual {
-                let mut value = config.bitrate.unwrap_or(15);
-                ui.add(egui::Slider::new(&mut value, 2..=30).suffix(" Мбит/с"));
-                config.bitrate = Some(value);
+            let title = if setup.replacing {
+                "Системный звук"
             } else {
-                config.bitrate = None;
+                "Настройки трансляции"
+            };
+            ui.label(RichText::new(title).font(semibold(16.0)));
+            ui_style::rule(ui);
+            if !setup.replacing {
+                option_group(
+                    ui,
+                    "Разрешение",
+                    &mut config.resolution,
+                    &[
+                        (540, "540p"),
+                        (720, "720p"),
+                        (1080, "1080p"),
+                        (1440, "1440p"),
+                        (2160, "4K"),
+                        (0, "Native"),
+                    ],
+                );
+                option_group(
+                    ui,
+                    "Частота кадров",
+                    &mut config.fps,
+                    &[(30, "30"), (45, "45"), (60, "60")],
+                );
+                option_group(
+                    ui,
+                    "Тип контента",
+                    &mut config.text,
+                    &[(false, "Игры"), (true, "Текст")],
+                );
+                option_group(
+                    ui,
+                    "Кодек",
+                    &mut config.codec,
+                    &[
+                        (VideoCodec::VP9, "VP9"),
+                        (VideoCodec::H264, "H264"),
+                        (VideoCodec::VP8, "VP8"),
+                    ],
+                );
+                let mut manual = config.bitrate.is_some();
+                option_group(
+                    ui,
+                    "Битрейт",
+                    &mut manual,
+                    &[(false, "Авто"), (true, "Вручную")],
+                );
+                if manual {
+                    let mut value = config.bitrate.unwrap_or(15);
+                    ui.add(egui::Slider::new(&mut value, 2..=30).suffix(" Мбит/с"));
+                    config.bitrate = Some(value);
+                } else {
+                    config.bitrate = None;
+                }
             }
             ui.add_enabled(
                 monitor && audio_allowed,
@@ -604,6 +623,7 @@ fn source_and_quality_panes_fit_small_and_large_windows() {
         let ctx = Context::default();
         crate::ui::configure(&ctx);
         let mut setup = Setup {
+            replacing: false,
             monitors: Vec::new(),
             windows: Vec::new(),
             windows_tab: true,

@@ -25,6 +25,7 @@ const FRAME_QUEUE: usize = 6;
 pub(crate) enum CaptureMode {
     Microphone(Option<String>),
     ExcludeBackspace,
+    IncludeBackspace,
     #[cfg(test)]
     IncludeProcess(std::num::NonZeroU32),
 }
@@ -161,6 +162,10 @@ fn record(
         CaptureMode::Microphone(id) => (microphone_client(id.as_deref())?, MICROPHONE_CHANNELS),
         CaptureMode::ExcludeBackspace => (
             AudioClient::new_application_loopback_client(std::process::id(), false)?,
+            SYSTEM_CHANNELS,
+        ),
+        CaptureMode::IncludeBackspace => (
+            AudioClient::new_application_loopback_client(std::process::id(), true)?,
             SYSTEM_CHANNELS,
         ),
         #[cfg(test)]

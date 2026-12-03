@@ -35,6 +35,7 @@ impl Action {
 pub(crate) struct Dialog {
     action: Action,
     space: Option<String>,
+    origin: Option<Url>,
     name: String,
     voice: bool,
     category: Option<String>,
@@ -59,6 +60,7 @@ fn open(app: &mut App, action: Action) {
     app.space_action = Some(Dialog {
         action,
         space: app.selected_space.clone(),
+        origin: app.space_session().map(|session| session.origin.clone()),
         name: String::new(),
         voice: false,
         category: None,
@@ -68,6 +70,13 @@ fn open(app: &mut App, action: Action) {
     });
 }
 
+pub(crate) fn open_invite(app: &mut App, value: String) {
+    open(app, Action::JoinSpace);
+    if let Some(dialog) = &mut app.space_action {
+        dialog.name = value;
+    }
+}
+
 pub(crate) fn new_space_button(ui: &mut Ui, app: &mut App) {
     ui.menu_button(RichText::new("+").font(semibold(21.0)), |ui| {
         for action in [Action::CreateSpace, Action::JoinSpace] {
@@ -75,6 +84,10 @@ pub(crate) fn new_space_button(ui: &mut Ui, app: &mut App) {
                 ui.close();
                 open(app, action);
             }
+        }
+        if ui.button("Подключённые серверы").clicked() {
+            ui.close();
+            app.federation.open = true;
         }
     })
     .response
@@ -86,8 +99,7 @@ pub(crate) fn space_menu(ui: &mut Ui, app: &mut App) {
         return;
     };
     let owner = app
-        .session
-        .as_ref()
+        .space_session()
         .is_some_and(|session| session.user.id == details.owner_id);
     let permissions = details
         .my_permissions
@@ -97,7 +109,8 @@ pub(crate) fn space_menu(ui: &mut Ui, app: &mut App) {
     let administrator = owner || permissions & 1 != 0;
     let channels = administrator || permissions & (1 << 2) != 0;
     let invites = administrator || permissions & (1 << 5) != 0;
-    if !channels && !invites {
+    let roles = crate::space_permissions::available(app);
+    if !channels && !invites && !roles {
         return;
     }
     ui.menu_button("···", |ui| {
@@ -111,12 +124,17 @@ pub(crate) fn space_menu(ui: &mut Ui, app: &mut App) {
                 open(app, action);
             }
         }
+        if roles && ui.button("Роли и права доступа…").clicked() {
+            ui.close();
+            app.open_roles();
+        }
     })
     .response
     .on_hover_text("Действия пространства");
 }
 
 pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
+    let origins: Vec<_> = app.connected_origins().cloned().collect();
     let Some(form) = app.space_action.as_mut() else {
         return;
     };
@@ -155,6 +173,20 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
                         .desired_width(f32::INFINITY)
                         .char_limit(4096),
                 );
+            }
+            if matches!(form.action, Action::JoinSpace | Action::CreateSpace) && origins.len() > 1 {
+                let origin = form.origin.as_ref().map(Url::as_str).unwrap_or("Сервер");
+                egui::ComboBox::from_id_salt("space-action-server")
+                    .selected_text(origin)
+                    .show_ui(ui, |ui| {
+                        for origin in &origins {
+                            ui.selectable_value(
+                                &mut form.origin,
+                                Some(origin.clone()),
+                                origin.as_str(),
+                            );
+                        }
+                    });
             }
             if form.action == Action::Channel {
                 ui.add_enabled(
@@ -214,7 +246,11 @@ fn join_code(value: &str, server: &Url) -> Option<String> {
     let value = value.trim();
     if let Ok(url) = Url::parse(value) {
         let mut path = url.path_segments()?;
-        if url.origin() != server.origin() || path.next()? != "join" {
+        if url.origin() != server.origin()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || path.next()? != "join"
+        {
             return None;
         }
         let token = path.next()?;
@@ -229,12 +265,36 @@ fn join_code(value: &str, server: &Url) -> Option<String> {
 
 impl App {
     fn submit_space_action(&mut self) {
-        let (Some(form), Some(session)) = (&mut self.space_action, self.session.clone()) else {
+        let Some(form) = self.space_action.as_ref() else {
             return;
         };
         let action = form.action;
         let space = form.space.clone();
         let name = form.name.trim().to_owned();
+        let origin = if action == Action::JoinSpace {
+            Url::parse(&name)
+                .ok()
+                .and_then(|url| crate::api::normalize_address(url.as_str()).ok())
+                .or_else(|| form.origin.clone())
+        } else {
+            form.origin.clone()
+        };
+        let session = match (action, space.as_deref(), origin.as_ref()) {
+            (Action::CreateSpace | Action::JoinSpace, _, Some(origin)) => {
+                self.session_for_origin(origin)
+            }
+            (Action::CreateSpace | Action::JoinSpace, _, None) => self.session.as_ref(),
+            (_, Some(space), _) => self.session_for_space(space),
+            _ => None,
+        }
+        .cloned();
+        let Some(form) = self.space_action.as_mut() else {
+            return;
+        };
+        let Some(session) = session else {
+            form.error = Some("Подключитесь к серверу приглашения и повторите попытку.".into());
+            return;
+        };
         let code = if action == Action::JoinSpace {
             let Some(code) = join_code(&name, &session.origin) else {
                 form.error = Some("Укажите код или ссылку приглашения на текущем сервере.".into());
@@ -249,21 +309,31 @@ impl App {
         let category = form.category.clone();
         let kind = if form.voice { "voice" } else { "text" };
         let api = self.api.clone();
+        let remote = self
+            .session
+            .as_ref()
+            .is_some_and(|primary| primary.origin != session.origin);
         self.launch(async move {
             let result = async {
                 let post =
                     |route: &[&str]| api.authorized(&session, Method::POST, route.iter().copied());
+                let space_result = |mut space: Space| {
+                    if remote {
+                        space.id = crate::federation::scoped_id(&session.origin, &space.id);
+                    }
+                    ResultData::Space(space)
+                };
                 match action {
                     Action::CreateSpace => {
                         read_json(post(&["api", "spaces"])?.json(&json!({"name": name})))
                             .await
-                            .map(ResultData::Space)
+                            .map(space_result)
                     }
                     Action::JoinSpace => read_json(
                         post(&["api", "spaces", "join"])?.json(&json!({"inviteCode": code})),
                     )
                     .await
-                    .map(ResultData::Space),
+                    .map(space_result),
                     action => {
                         let space = space.ok_or(ApiError::InvalidAddress)?;
                         match action {
@@ -309,6 +379,10 @@ impl App {
         match result {
             Ok(ResultData::Space(space)) => {
                 let id = space.id.clone();
+                if self.session_for_space(&id).is_none() {
+                    self.space_action = None;
+                    return;
+                }
                 if !self.spaces.iter().any(|item| item.id == id) {
                     self.spaces.push(space);
                 }

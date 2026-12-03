@@ -140,7 +140,7 @@ impl App {
     }
 
     pub(crate) fn can_attach_files(&self) -> bool {
-        if self.session.is_none() || self.sending || self.selected_channel.is_none() {
+        if self.chat_session().is_none() || self.sending || self.selected_channel.is_none() {
             return false;
         }
         self.chat_kind == ChatKind::Direct
@@ -215,7 +215,7 @@ impl App {
     }
 
     fn attach_to(&mut self, destination: Destination, sources: Vec<SourceFile>) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.session_for_space(&destination.1).cloned() else {
             return;
         };
         for source in sources {
@@ -250,7 +250,7 @@ impl App {
             return;
         }
         let (Some(session), Some(destination)) =
-            (self.session.clone(), self.attachment_destination())
+            (self.chat_session().cloned(), self.attachment_destination())
         else {
             return;
         };
@@ -629,7 +629,7 @@ pub(crate) fn stage(ui: &mut Ui, app: &mut App) {
 }
 
 pub(crate) fn show(ui: &mut Ui, app: &App, attachment: &Attachment) {
-    let Some(origin) = app.session.as_ref().map(|session| &session.origin) else {
+    let Some(origin) = app.chat_session().map(|session| &session.origin) else {
         return;
     };
     let Some(filename) = attachment.filename.as_deref() else {

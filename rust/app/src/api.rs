@@ -22,6 +22,14 @@ pub enum ApiError {
     InvalidInstance,
     #[error("Сервер перенаправил запрос на другой адрес")]
     UnexpectedRedirect,
+    #[error("Запрос относится к другому серверу Backspace")]
+    WrongOrigin,
+    #[error("Для подключения войдите на домашнем сервере {0}")]
+    FederationHomeRequired(String),
+    #[error("Домашний сервер отклонил пароль")]
+    InvalidHomePassword,
+    #[error("Сервер не принял выданный пароль для {0}. Используйте пароль этого сервера.")]
+    RemotePasswordRequired(String),
     #[error("Ответ сервера превысил допустимый размер")]
     ResponseTooLarge,
     #[error("Сервер вернул некорректный адрес голосовой связи LiveKit")]
@@ -62,6 +70,10 @@ pub struct User {
     pub(crate) custom_status: Option<String>,
     #[serde(default)]
     pub(crate) is_admin: bool,
+    #[serde(default)]
+    pub(crate) federation_home_orphaned: bool,
+    #[serde(skip)]
+    pub(crate) delivered_by: Option<Url>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -104,6 +116,8 @@ pub struct ChatMessage {
     pub(crate) reactions: Vec<crate::message_actions::Reaction>,
     #[serde(default)]
     pub(crate) attachments: Vec<Attachment>,
+    #[serde(default)]
+    pub(crate) embeds: Vec<crate::chat_embeds::Embed>,
     #[serde(default)]
     pub(crate) mention_everyone: bool,
     #[serde(default)]
@@ -229,7 +243,7 @@ impl Api {
         })
     }
 
-    async fn verify_instance(&self, address: &str) -> Result<Url, ApiError> {
+    pub(crate) async fn verify_instance(&self, address: &str) -> Result<Url, ApiError> {
         let origin = normalize_address(address)?;
         let url = endpoint(&origin, ["api", "instance", "info"])?;
         let response = checked_response(self.discovery.get(url)).await?;
@@ -278,12 +292,22 @@ impl Api {
         body: serde_json::Value,
     ) -> Result<Session, ApiError> {
         let origin = self.verify_instance(address).await?;
-        let response: LoginResponse = read_json(
+        self.authenticate_at(origin, method, body).await
+    }
+
+    pub(crate) async fn authenticate_at(
+        &self,
+        origin: Url,
+        method: &str,
+        body: serde_json::Value,
+    ) -> Result<Session, ApiError> {
+        let mut response: LoginResponse = read_json(
             self.requests
                 .post(endpoint(&origin, ["api", "auth", method])?)
                 .json(&body),
         )
         .await?;
+        response.user.delivered_by = Some(origin.clone());
         Ok(Session {
             origin,
             token: response.token,
@@ -303,12 +327,13 @@ impl Api {
         if origin.as_str() != saved.origin || saved.token.is_empty() {
             return Err(ApiError::InvalidAddress);
         }
-        let user = read_json(
+        let mut user: User = read_json(
             self.requests
                 .get(endpoint(&origin, ["api", "users", "@me"])?)
                 .bearer_auth(&saved.token),
         )
         .await?;
+        user.delivered_by = Some(origin.clone());
         Ok(Session {
             origin,
             user,
@@ -370,8 +395,11 @@ impl Api {
         session: &Session,
         channel_id: &str,
     ) -> Result<VoiceToken, ApiError> {
-        self.request_voice_token(session, json!({ "channelId": channel_id }))
-            .await
+        self.request_voice_token(
+            session,
+            json!({ "channelId": crate::federation::check_route(&session.origin, channel_id)? }),
+        )
+        .await
     }
 
     pub(crate) async fn request_voice_token(
@@ -399,6 +427,10 @@ impl Api {
         method: Method,
         segments: impl IntoIterator<Item = &'a str>,
     ) -> Result<RequestBuilder, ApiError> {
+        let segments = segments
+            .into_iter()
+            .map(|segment| crate::federation::check_route(&session.origin, segment))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(self
             .requests
             .request(method, endpoint(&session.origin, segments)?)
@@ -406,7 +438,7 @@ impl Api {
     }
 }
 
-fn normalize_address(address: &str) -> Result<Url, ApiError> {
+pub(crate) fn normalize_address(address: &str) -> Result<Url, ApiError> {
     let address = address.trim();
     let url = if address.contains("://") {
         Url::parse(address)
@@ -424,7 +456,7 @@ fn valid_address(url: &Url) -> bool {
         && url.password().is_none()
 }
 
-fn voice_endpoint(address: &str) -> Result<Url, ApiError> {
+pub(crate) fn voice_endpoint(address: &str) -> Result<Url, ApiError> {
     let mut url = Url::parse(address.trim()).map_err(|_| ApiError::InvalidVoiceEndpoint)?;
     if url.host().is_none()
         || !url.username().is_empty()

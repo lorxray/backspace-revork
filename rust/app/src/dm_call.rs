@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use url::Url;
 
 use crate::{
     App, ChatKind,
     api::{Api, ApiError, Session, VoiceToken},
+    federation::{person_identity, scoped_id, scoped_parts, wire_id},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -17,6 +19,45 @@ pub(crate) enum Command {
     Reject { dm_channel_id: String },
     #[serde(rename = "dm_call_end")]
     End { dm_channel_id: String },
+    #[serde(rename = "dm_call_accept")]
+    RelayAccept {
+        dm_channel_id: Option<String>,
+        federated_call_id: String,
+    },
+    #[serde(rename = "dm_call_reject")]
+    RelayReject {
+        dm_channel_id: Option<String>,
+        federated_call_id: String,
+    },
+    #[serde(rename = "dm_call_end")]
+    RelayEnd {
+        dm_channel_id: Option<String>,
+        federated_call_id: String,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Followup {
+    Accept,
+    Reject,
+    End,
+}
+
+pub(crate) struct Relay {
+    call_id: String,
+    grant: Option<VoiceToken>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct MediaGrant {
+    url: Url,
+    token: String,
+}
+
+impl std::fmt::Debug for MediaGrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("MediaGrant").finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -88,6 +129,13 @@ pub(crate) enum Event {
         caller_id: String,
         caller_name: String,
     },
+    IncomingRelay {
+        dm_channel_id: String,
+        caller_id: String,
+        caller_name: String,
+        federated_call_id: String,
+        media: MediaGrant,
+    },
     Accepted {
         dm_channel_id: String,
         answered_by: Option<Identity>,
@@ -102,6 +150,10 @@ pub(crate) enum Event {
         dm_channel_id: String,
         code: Refusal,
     },
+    Undeliverable {
+        dm_channel_id: String,
+        terminal: bool,
+    },
 }
 
 #[derive(Deserialize)]
@@ -110,21 +162,34 @@ enum WireEvent {
     #[serde(rename = "dm_call_incoming")]
     Incoming {
         dm_channel_id: Option<String>,
+        federated_call_id: Option<String>,
         caller_id: String,
         caller_name: String,
         livekit_url: Option<String>,
         livekit_token: Option<String>,
-        call_origin: Option<String>,
     },
     #[serde(rename = "dm_call_accepted")]
     Accepted {
         dm_channel_id: Option<String>,
+        federated_call_id: Option<String>,
         answered_by: Option<Identity>,
     },
     #[serde(rename = "dm_call_rejected")]
-    Rejected { dm_channel_id: Option<String> },
+    Rejected {
+        dm_channel_id: Option<String>,
+        federated_call_id: Option<String>,
+    },
     #[serde(rename = "dm_call_ended")]
-    Ended { dm_channel_id: Option<String> },
+    Ended {
+        dm_channel_id: Option<String>,
+        federated_call_id: Option<String>,
+    },
+    #[serde(rename = "dm_call_undeliverable")]
+    Undeliverable {
+        dm_channel_id: Option<String>,
+        federated_call_id: Option<String>,
+        terminal: bool,
+    },
     #[serde(rename = "error")]
     Error {
         dm_channel_id: Option<String>,
@@ -136,10 +201,12 @@ fn local_channel(id: Option<String>) -> Option<String> {
     id.filter(|id| !id.trim().is_empty())
 }
 
+fn call_key(channel: Option<String>, relay: Option<String>) -> Option<String> {
+    local_channel(channel).or_else(|| local_channel(relay).map(|id| format!("!{id}")))
+}
+
 impl Event {
     pub(crate) fn decode(text: &str) -> Option<Self> {
-        // The host of a local call sends the DM ID without remote credentials.
-        // Accept events for locally hosted groups with a federated ID as well.
         let event = match serde_json::from_str(text).ok()? {
             WireEvent::Incoming {
                 dm_channel_id,
@@ -147,25 +214,60 @@ impl Event {
                 caller_name,
                 livekit_url: None,
                 livekit_token: None,
-                call_origin: None,
+                ..
             } => Self::Incoming {
                 dm_channel_id: local_channel(dm_channel_id)?,
                 caller_id,
                 caller_name,
             },
+            WireEvent::Incoming {
+                dm_channel_id,
+                federated_call_id,
+                caller_id,
+                caller_name,
+                livekit_url: Some(url),
+                livekit_token: Some(token),
+            } if !token.trim().is_empty() => {
+                let call = local_channel(federated_call_id)?;
+                Self::IncomingRelay {
+                    dm_channel_id: call_key(dm_channel_id, Some(call.clone()))?,
+                    caller_id,
+                    caller_name,
+                    federated_call_id: call,
+                    media: MediaGrant {
+                        url: crate::api::voice_endpoint(&url).ok()?,
+                        token,
+                    },
+                }
+            }
             WireEvent::Incoming { .. } => return None,
             WireEvent::Accepted {
                 dm_channel_id,
+                federated_call_id,
                 answered_by,
             } => Self::Accepted {
-                dm_channel_id: local_channel(dm_channel_id)?,
+                dm_channel_id: call_key(dm_channel_id, federated_call_id)?,
                 answered_by,
             },
-            WireEvent::Rejected { dm_channel_id } => Self::Rejected {
-                dm_channel_id: local_channel(dm_channel_id)?,
+            WireEvent::Rejected {
+                dm_channel_id,
+                federated_call_id,
+            } => Self::Rejected {
+                dm_channel_id: call_key(dm_channel_id, federated_call_id)?,
             },
-            WireEvent::Ended { dm_channel_id } => Self::Ended {
-                dm_channel_id: local_channel(dm_channel_id)?,
+            WireEvent::Ended {
+                dm_channel_id,
+                federated_call_id,
+            } => Self::Ended {
+                dm_channel_id: call_key(dm_channel_id, federated_call_id)?,
+            },
+            WireEvent::Undeliverable {
+                dm_channel_id,
+                federated_call_id,
+                terminal,
+            } => Self::Undeliverable {
+                dm_channel_id: call_key(dm_channel_id, federated_call_id)?,
+                terminal,
             },
             WireEvent::Error {
                 dm_channel_id,
@@ -176,6 +278,22 @@ impl Event {
             },
         };
         Some(event)
+    }
+
+    pub(crate) fn scoped(mut self, origin: Option<&Url>) -> Self {
+        if let Some(origin) = origin {
+            let channel = match &mut self {
+                Self::Incoming { dm_channel_id, .. }
+                | Self::IncomingRelay { dm_channel_id, .. }
+                | Self::Accepted { dm_channel_id, .. }
+                | Self::Rejected { dm_channel_id }
+                | Self::Ended { dm_channel_id }
+                | Self::Refused { dm_channel_id, .. }
+                | Self::Undeliverable { dm_channel_id, .. } => dm_channel_id,
+            };
+            *channel = scoped_id(origin, channel);
+        }
+        self
     }
 }
 
@@ -192,30 +310,24 @@ impl Api {
 
 impl App {
     pub(crate) fn can_start_dm_call(&self) -> bool {
-        self.socket_ready
-            && self.dm_commands.is_some()
-            && self.dm_call == State::Idle
+        self.dm_call == State::Idle
             && self.chat_kind == ChatKind::Direct
             && self.selected_channel.as_ref().is_some_and(|id| {
-                self.session.as_ref().is_some_and(|session| {
-                    self.direct
-                        .channels
-                        .iter()
-                        .any(|channel| channel.id == *id && channel.is_local_to(session))
-                })
+                self.call_socket(id).is_some()
+                    && self.session_for_space(id).is_some()
+                    && self.direct.channels.iter().any(|channel| channel.id == *id)
             })
     }
 
-    fn try_dm_command(&self, command: Command) -> bool {
-        self.dm_commands
-            .as_ref()
+    fn try_dm_command(&self, id: &str, command: Command) -> bool {
+        self.call_socket(id)
             .is_some_and(|commands| commands.try_send(command).is_ok())
     }
 
-    fn request_dm_call(&mut self, command: Command) -> bool {
+    fn request_dm_call(&mut self, id: &str, command: Command) -> bool {
         let Some(permit) = self
-            .dm_commands
-            .clone()
+            .call_socket(id)
+            .cloned()
             .and_then(|commands| commands.try_reserve_owned().ok())
         else {
             return false;
@@ -233,9 +345,12 @@ impl App {
         let Some(id) = self.selected_channel.clone() else {
             return;
         };
-        if self.request_dm_call(Command::Start {
-            dm_channel_id: id.clone(),
-        }) {
+        if self.request_dm_call(
+            &id,
+            Command::Start {
+                dm_channel_id: wire_id(&id).to_owned(),
+            },
+        ) {
             self.dm_call = State::Outgoing { dm_channel_id: id };
             self.dm_call_deadline =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
@@ -250,9 +365,8 @@ impl App {
             return;
         };
         let id = dm_channel_id.clone();
-        if self.request_dm_call(Command::Accept {
-            dm_channel_id: id.clone(),
-        }) {
+        let command = self.dm_followup(&id, Followup::Accept);
+        if self.request_dm_call(&id, command) {
             self.dm_call = State::Connecting { dm_channel_id: id };
             self.dm_call_deadline =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(15));
@@ -266,9 +380,10 @@ impl App {
             return;
         };
         let id = dm_channel_id.clone();
-        let _ = self.try_dm_command(Command::Reject { dm_channel_id: id });
+        let _ = self.try_dm_command(&id, self.dm_followup(&id, Followup::Reject));
         self.dm_call = State::Idle;
         self.dm_call_deadline = None;
+        self.dm_relay = None;
     }
 
     pub(crate) fn hang_up_dm(&mut self) {
@@ -277,11 +392,10 @@ impl App {
             State::Outgoing { .. } | State::Connecting { .. } | State::Active { .. }
         ) && let Some(id) = self.dm_call.dm_channel_id()
         {
-            let _ = self.try_dm_command(Command::End {
-                dm_channel_id: id.to_owned(),
-            });
+            let _ = self.try_dm_command(id, self.dm_followup(id, Followup::End));
             self.dm_call = State::Idle;
             self.dm_call_deadline = None;
+            self.dm_relay = None;
         }
     }
 
@@ -291,6 +405,7 @@ impl App {
                 && self.voice_channel.as_deref() == self.dm_call.dm_channel_id();
             self.dm_call = State::Idle;
             self.dm_call_deadline = None;
+            self.dm_relay = None;
             if owns_media {
                 self.stop_voice_media();
             }
@@ -298,8 +413,7 @@ impl App {
     }
 
     pub(crate) fn dm_title(&self, channel: &str) -> String {
-        self.session
-            .as_ref()
+        self.session_for_space(channel)
             .and_then(|session| {
                 self.direct
                     .channels
@@ -308,6 +422,93 @@ impl App {
                     .map(|item| item.title(&session.user.id))
             })
             .unwrap_or_else(|| "Личный звонок".into())
+    }
+
+    fn dm_followup(&self, id: &str, followup: Followup) -> Command {
+        let channel = wire_id(id);
+        if let Some(relay) = &self.dm_relay {
+            let dm_channel_id = (!channel.starts_with('!')).then(|| channel.to_owned());
+            let federated_call_id = relay.call_id.clone();
+            return match followup {
+                Followup::Accept => Command::RelayAccept {
+                    dm_channel_id,
+                    federated_call_id,
+                },
+                Followup::Reject => Command::RelayReject {
+                    dm_channel_id,
+                    federated_call_id,
+                },
+                Followup::End => Command::RelayEnd {
+                    dm_channel_id,
+                    federated_call_id,
+                },
+            };
+        }
+        let dm_channel_id = channel.to_owned();
+        match followup {
+            Followup::Accept => Command::Accept { dm_channel_id },
+            Followup::Reject => Command::Reject { dm_channel_id },
+            Followup::End => Command::End { dm_channel_id },
+        }
+    }
+
+    fn dm_event_matches(&self, incoming: &str) -> bool {
+        let Some(current) = self.dm_call.dm_channel_id() else {
+            return false;
+        };
+        if incoming == current {
+            return true;
+        }
+        if scoped_parts(incoming).map(|(origin, _)| origin)
+            != scoped_parts(current).map(|(origin, _)| origin)
+        {
+            return false;
+        }
+        let federated = self
+            .dm_relay
+            .as_ref()
+            .map(|relay| relay.call_id.as_str())
+            .or_else(|| {
+                self.direct
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == current)
+                    .and_then(|channel| channel.federated_id.as_deref())
+            });
+        let incoming_federated = wire_id(incoming)
+            .strip_prefix('!')
+            .or_else(|| {
+                self.direct
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == incoming)
+                    .and_then(|channel| channel.federated_id.as_deref())
+            })
+            .or_else(|| Some(wire_id(incoming)));
+        federated.is_some() && federated == incoming_federated
+    }
+
+    fn start_ring(
+        &mut self,
+        dm_channel_id: String,
+        caller_id: String,
+        caller_name: String,
+        relay: Option<Relay>,
+    ) {
+        if self.dm_call == State::Idle
+            && self
+                .session_for_space(&dm_channel_id)
+                .is_some_and(|session| session.user.id != caller_id)
+        {
+            self.dm_call = State::Incoming {
+                dm_channel_id,
+                caller_id,
+                caller_name,
+            };
+            self.dm_relay = relay;
+            self.dm_call_deadline =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
+        }
     }
 
     pub(crate) fn poll_dm_call(&mut self, ctx: &eframe::egui::Context) {
@@ -333,37 +534,40 @@ impl App {
                 dm_channel_id,
                 caller_id,
                 caller_name,
-            } if self.dm_call == State::Idle
-                && self.session.as_ref().is_some_and(|session| {
-                    session.user.id != caller_id
-                        && !self
-                            .direct
-                            .channels
-                            .iter()
-                            .any(|item| item.id == dm_channel_id && !item.is_local_to(session))
-                }) =>
-            {
-                self.dm_call = State::Incoming {
-                    dm_channel_id,
-                    caller_id,
-                    caller_name,
-                };
-                self.dm_call_deadline =
-                    Some(std::time::Instant::now() + std::time::Duration::from_secs(45));
-            }
+            } => self.start_ring(dm_channel_id, caller_id, caller_name, None),
+            Event::IncomingRelay {
+                dm_channel_id,
+                caller_id,
+                caller_name,
+                federated_call_id,
+                media,
+            } => self.start_ring(
+                dm_channel_id,
+                caller_id,
+                caller_name,
+                Some(Relay {
+                    call_id: federated_call_id,
+                    grant: Some(VoiceToken {
+                        url: media.url,
+                        token: media.token,
+                    }),
+                }),
+            ),
             Event::Accepted {
                 dm_channel_id,
                 answered_by,
-            } if self.dm_call.dm_channel_id() == Some(&dm_channel_id) => {
+            } if self.dm_event_matches(&dm_channel_id) => {
                 let is_ours = answered_by.as_ref().is_none_or(|actor| {
-                    self.session.as_ref().is_some_and(|session| {
-                        actor.home_user_id
-                            == session
-                                .user
-                                .home_user_id
-                                .as_deref()
-                                .unwrap_or(&session.user.id)
-                    })
+                    self.session_for_space(&dm_channel_id)
+                        .is_some_and(|session| {
+                            let (origin, id) = person_identity(&session.user, &session.origin);
+                            let supplied = crate::api::normalize_address(&actor.home_instance);
+                            let expected = crate::api::normalize_address(&origin);
+                            id == actor.home_user_id
+                                && supplied.ok().zip(expected.ok()).is_some_and(
+                                    |(supplied, expected)| supplied.host() == expected.host(),
+                                )
+                        })
                 });
                 match self.dm_call {
                     State::Outgoing { .. } => {}
@@ -374,28 +578,30 @@ impl App {
                     }
                     _ => return,
                 }
+                let Some(current) = self.dm_call.dm_channel_id().map(str::to_owned) else {
+                    return;
+                };
                 self.dm_call = State::Connecting {
-                    dm_channel_id: dm_channel_id.clone(),
+                    dm_channel_id: current.clone(),
                 };
                 self.dm_call_deadline = None;
-                self.begin_voice(dm_channel_id, None);
+                let grant = self.dm_relay.as_mut().and_then(|relay| relay.grant.take());
+                self.begin_voice_with_grant(current, None, grant);
             }
             Event::Rejected { dm_channel_id }
-                if self.dm_call.dm_channel_id() == Some(&dm_channel_id)
+                if self.dm_event_matches(&dm_channel_id)
                     && !matches!(self.dm_call, State::Active { .. }) =>
             {
                 self.drop_dm_call();
                 self.voice_status = Some("Собеседник отклонил звонок.".into());
             }
-            Event::Ended { dm_channel_id }
-                if self.dm_call.dm_channel_id() == Some(&dm_channel_id) =>
-            {
+            Event::Ended { dm_channel_id } if self.dm_event_matches(&dm_channel_id) => {
                 self.drop_dm_call();
             }
             Event::Refused {
                 dm_channel_id,
                 code,
-            } if self.dm_call.dm_channel_id() == Some(&dm_channel_id)
+            } if self.dm_event_matches(&dm_channel_id)
                 && matches!(
                     self.dm_call,
                     State::Outgoing { .. } | State::Connecting { .. }
@@ -403,6 +609,15 @@ impl App {
             {
                 self.drop_dm_call();
                 self.voice_status = Some(code.message().into());
+            }
+            Event::Undeliverable {
+                dm_channel_id,
+                terminal,
+            } if self.dm_event_matches(&dm_channel_id) => {
+                if terminal {
+                    self.drop_dm_call();
+                }
+                self.voice_status = Some("Связанный сервер не смог доставить звонок.".into());
             }
             _ => {}
         }
@@ -446,7 +661,7 @@ mod tests {
     }
 
     #[test]
-    fn only_local_rings_and_addressed_call_refusals_are_decoded() {
+    fn receives_local_and_federated_rings_and_addressed_refusals() {
         assert_eq!(
             Event::decode(
                 r#"{"type":"dm_call_incoming","dmChannelId":"9027","callerId":"9040","callerName":"Alice"}"#
@@ -480,11 +695,22 @@ mod tests {
         );
         for ignored in [
             r#"{"type":"dm_call_incoming","dmChannelId":"9027","callerId":"9040","callerName":"Alice","livekitUrl":"wss://remote.example","livekitToken":"foreign"}"#,
-            r#"{"type":"dm_call_ended","dmChannelId":null,"federatedCallId":"remote"}"#,
             r#"{"type":"error","code":"validation_failed"}"#,
             r#"{"type":"error","dmChannelId":"9027","code":"unknown"}"#,
         ] {
             assert_eq!(Event::decode(ignored), None);
         }
+        assert!(matches!(
+            Event::decode(r#"{"type":"dm_call_incoming","dmChannelId":null,"federatedCallId":"remote","callerId":"9040","callerName":"Alice","livekitUrl":"wss://remote.example","livekitToken":"test-grant"}"#),
+            Some(Event::IncomingRelay { dm_channel_id, .. }) if dm_channel_id == "!remote"
+        ));
+        assert_eq!(
+            Event::decode(
+                r#"{"type":"dm_call_ended","dmChannelId":null,"federatedCallId":"remote"}"#
+            ),
+            Some(Event::Ended {
+                dm_channel_id: "!remote".into()
+            })
+        );
     }
 }

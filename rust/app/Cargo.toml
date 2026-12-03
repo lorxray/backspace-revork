@@ -1,6 +1,6 @@
 [package]
 name = "backspace-native"
-version = "1.11.28"
+version = "1.12.1"
 edition = "2024"
 rust-version = "1.97"
 license = "AGPL-3.0-only"
@@ -19,9 +19,13 @@ image = { version = "0.25", default-features = false, features = ["gif", "jpeg",
 # LiveKit 0.12.1 with the screen-share teardown fix for livekit/rust-sdks#1277.
 livekit = { path = "../vendor/livekit", version = "=0.12.1", features = ["native-tls"] }
 livekit-protocol = "0.9"
+nnnoiseless = { version = "0.5.2", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
 raw-window-handle = "0.6"
 reqwest = { version = "0.12", default-features = false, features = ["json", "native-tls"] }
+ring = "0.17"
 rodio = { version = "0.23", default-features = false, features = ["playback", "lewton"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
@@ -50,12 +54,17 @@ windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Media_MediaFoundation",
+    "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_DataExchange",
     "Win32_System_LibraryLoader",
     "Win32_System_Registry",
+    "Win32_System_Threading",
     "Win32_System_WinRT_Direct3D11",
     "Win32_System_WinRT_Graphics_Capture",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }

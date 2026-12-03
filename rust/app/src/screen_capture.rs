@@ -91,10 +91,15 @@ pub(crate) enum ScreenCaptureError {
     Windows(#[from] WindowsError),
 }
 
-#[derive(Clone)]
 pub(crate) struct ScreenSelection {
-    item: GraphicsCaptureItem,
+    source: Source,
     monitor: bool,
+}
+
+enum Source {
+    Desktop(GraphicsCaptureItem),
+    #[cfg(test)]
+    Fixture(mpsc::Receiver<ScreenFrame>),
 }
 
 /// Call on the window thread. Await the returned operation without blocking that thread.
@@ -124,7 +129,7 @@ pub(crate) fn begin_picker(
             if !complete.is_closed() {
                 let result = match operation.GetResults() {
                     Ok(item) => Ok(Some(ScreenSelection {
-                        item,
+                        source: Source::Desktop(item),
                         monitor: false,
                     })),
                     Err(error)
@@ -224,7 +229,7 @@ impl Window {
         let item = unsafe { interop.CreateForWindow(hwnd)? };
         verify()?;
         Ok(ScreenSelection {
-            item,
+            source: Source::Desktop(item),
             monitor: false,
         })
     }
@@ -319,7 +324,7 @@ impl Monitor {
         let item = unsafe { interop.CreateForMonitor(handle)? };
         verify()?;
         Ok(ScreenSelection {
-            item,
+            source: Source::Desktop(item),
             monitor: true,
         })
     }
@@ -433,15 +438,41 @@ pub(crate) struct ScreenCapture {
     frames: mpsc::Receiver<ScreenFrame>,
     finished: Option<oneshot::Receiver<Result<()>>>,
     stop: Arc<AtomicBool>,
-    worker: thread::Thread,
+    worker: Option<thread::Thread>,
 }
 
 impl ScreenSelection {
+    #[cfg(test)]
+    pub(crate) fn fixture(monitor: bool) -> (Self, mpsc::Sender<ScreenFrame>) {
+        let (sender, frames) = mpsc::channel(1);
+        (
+            Self {
+                source: Source::Fixture(frames),
+                monitor,
+            },
+            sender,
+        )
+    }
+
     pub(crate) fn is_monitor(&self) -> bool {
         self.monitor
     }
 
     pub(crate) fn start(self, fps: u16) -> Result<ScreenCapture> {
+        #[cfg(not(test))]
+        let Source::Desktop(item) = self.source;
+        #[cfg(test)]
+        let item = match self.source {
+            Source::Desktop(item) => item,
+            Source::Fixture(frames) => {
+                return Ok(ScreenCapture {
+                    frames,
+                    finished: None,
+                    stop: Arc::new(AtomicBool::new(false)),
+                    worker: None,
+                });
+            }
+        };
         let (frame_tx, frames) = mpsc::channel(1);
         let (finish_tx, finished) = oneshot::channel();
         let stop = Arc::new(AtomicBool::new(false));
@@ -452,7 +483,7 @@ impl ScreenSelection {
                 let result = (|| {
                     let _apartment = Apartment::new(RO_INIT_MULTITHREADED)?;
                     capture(
-                        self.item,
+                        item,
                         &cancelled,
                         frame_tx,
                         Duration::from_nanos(1_000_000_000 / u64::from(fps.clamp(1, 60))),
@@ -466,7 +497,7 @@ impl ScreenSelection {
             frames,
             finished: Some(finished),
             stop,
-            worker,
+            worker: Some(worker),
         })
     }
 }
@@ -488,7 +519,9 @@ impl ScreenCapture {
 impl Drop for ScreenCapture {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
-        self.worker.unpark();
+        if let Some(worker) = &self.worker {
+            worker.unpark();
+        }
     }
 }
 
@@ -727,7 +760,7 @@ mod tests {
         // SAFETY: The test captures only its own dedicated fixture window, kept alive by `fixture`.
         let item = unsafe { interop.CreateForWindow(HWND(fixture.hwnd as _))? };
         let selection = ScreenSelection {
-            item,
+            source: Source::Desktop(item),
             monitor: false,
         };
         assert!(!selection.is_monitor());

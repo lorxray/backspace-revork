@@ -5,6 +5,7 @@ use eframe::egui::{
 
 use crate::{
     audio_devices::AudioDevice,
+    microphone,
     ui::{DANGER, SECONDARY, TEXT, semibold},
     ui_style::{self, Icon},
 };
@@ -28,6 +29,7 @@ pub(crate) struct State<'a> {
     pub(crate) microphone_status: Option<&'a str>,
     pub(crate) error: Option<&'a str>,
     pub(crate) volume: u16,
+    pub(crate) processing: microphone::Preferences,
     pub(crate) level: u16,
     pub(crate) measuring: bool,
 }
@@ -37,6 +39,7 @@ pub(crate) enum Action {
     SelectInput(Option<String>),
     SelectOutput(Option<String>),
     InputVolume(u16),
+    Processing(microphone::Preferences),
 }
 
 const SYSTEM_DEFAULT: &str = "Системное по умолчанию";
@@ -70,6 +73,23 @@ pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action
                 ui.label(RichText::new(status).size(12.0).color(SECONDARY));
             }
             ui.add_space(5.0);
+            ui_style::rule(ui);
+            ui.label(RichText::new("Обработка микрофона").font(semibold(15.0)));
+            let mut processing = state.processing;
+            ui.checkbox(&mut processing.echo, "Эхоподавление");
+            ui.checkbox(&mut processing.auto_gain, "Автоматическое усиление");
+            ui.checkbox(&mut processing.rnnoise, "Шумоподавление RNNoise");
+            ui.checkbox(&mut processing.gate, "Порог активации микрофона");
+            if processing.gate {
+                ui.add(
+                    egui::Slider::new(&mut processing.gate_db, -80..=0)
+                        .suffix(" dBFS")
+                        .text("Порог"),
+                );
+            }
+            if processing != state.processing {
+                action = Some(Action::Processing(processing));
+            }
             ui_style::rule(ui);
         }
     }

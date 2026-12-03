@@ -1,8 +1,18 @@
 # Native client checkpoint
 
-Use the [migration map](MAP.md) and [decisions](DECISIONS.md) for the next
-milestone. The native Windows crate and its fixture commands are documented in
-[app](app/README.md).
+The Windows x64 client is at 1.12.1. The [migration map](MAP.md) tracks feature
+coverage. The [app guide](app/README.md) has the Windows package command,
+controls and fixture configuration.
+
+The Backspace 1.12.1 and LiveKit 1.9.11 fixtures exercised peer sign-in,
+server-scoped messaging, federated friends and calls, role and permission
+changes, and changes to a live screen share. Independent Chromium and native
+peers exchanged generated audio in both directions. The desktop tests cover
+Windows single-instance forwarding and rollback after replacing the executable.
+
+An interactive Windows run still needs to cover physical devices, notification
+activation and global shortcuts. The GitHub updater can be tried with a
+published native portable asset and its matching checksum.
 
 The text workflow and voice room lifecycle have been tested against a loopback
 Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two

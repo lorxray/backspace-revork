@@ -40,6 +40,20 @@ enum Action {
     Close(String),
 }
 
+impl Action {
+    fn channel(&self) -> Option<&str> {
+        match self {
+            Self::Create(_) => None,
+            Self::Rename { channel, .. }
+            | Self::Add { channel, .. }
+            | Self::Kick { channel, .. }
+            | Self::Transfer { channel, .. }
+            | Self::Leave(channel)
+            | Self::Close(channel) => Some(channel),
+        }
+    }
+}
+
 enum Effect {
     Open(Box<DirectChannel>),
     Update(Box<DirectChannel>),
@@ -100,18 +114,62 @@ impl App {
     }
 
     fn change_group_dm(&mut self, action: Action) {
-        let Some(session) = self.session.clone() else {
+        if self.direct.groups.busy {
+            return;
+        }
+        let session = match action.channel() {
+            Some(channel) => self.session_for_space(channel),
+            None => self.social_session(),
+        };
+        let Some(session) = session.cloned() else {
             return;
         };
-        if self.direct.groups.busy {
+        let actor = match &action {
+            Action::Add { user, .. } => self
+                .social_session()
+                .filter(|home| home.origin != session.origin)
+                .and_then(|home| {
+                    self.direct
+                        .social
+                        .list
+                        .friends
+                        .iter()
+                        .find(|friend| friend.id == *user)
+                        .map(|friend| crate::federation::person_identity(friend, &home.origin))
+                }),
+            _ => None,
+        };
+        if matches!(action, Action::Add { .. })
+            && self
+                .social_session()
+                .is_none_or(|home| home.origin != session.origin)
+            && actor.is_none()
+        {
+            self.direct.groups.error =
+                Some("Не удалось определить учётную запись друга на другом сервере.".into());
             return;
         }
         self.direct.groups.busy = true;
         self.direct.groups.error = None;
         let api = self.api.clone();
         let selection = self.channel_selection;
+        let remote = self
+            .session
+            .as_ref()
+            .is_some_and(|primary| primary.origin != session.origin);
         self.launch(async move {
-            let result = api.change_group_dm(&session, action).await;
+            let result = api
+                .change_group_dm(&session, action, actor)
+                .await
+                .map(|effect| match effect {
+                    Effect::Open(dialog) => {
+                        Effect::Open(Box::new(dialog.scoped(remote.then_some(&session.origin))))
+                    }
+                    Effect::Update(dialog) => {
+                        Effect::Update(Box::new(dialog.scoped(remote.then_some(&session.origin))))
+                    }
+                    effect => effect,
+                });
             crate::Update::GroupDm(Update { selection, result })
         });
     }
@@ -165,7 +223,12 @@ impl App {
 }
 
 impl Api {
-    async fn change_group_dm(&self, session: &Session, action: Action) -> Result<Effect, ApiError> {
+    async fn change_group_dm(
+        &self,
+        session: &Session,
+        action: Action,
+        actor: Option<(String, String)>,
+    ) -> Result<Effect, ApiError> {
         match action {
             Action::Create(users) => {
                 let users = users.iter().map(|id| json!({"id": id})).collect::<Vec<_>>();
@@ -182,9 +245,14 @@ impl Api {
                 read_json::<Value>(request).await.map(|_| Effect::Refresh)
             }
             Action::Add { channel, user } => {
+                let body = if let Some((origin, id)) = actor {
+                    json!({"homeUserId": id, "homeInstance": origin})
+                } else {
+                    json!({"userId": user})
+                };
                 let request = self
                     .authorized(session, Method::POST, ["api", "dm", &channel, "members"])?
-                    .json(&json!({"userId":user}));
+                    .json(&body);
                 read_json(request).await.map(Effect::Update)
             }
             Action::Kick { channel, user } => {
@@ -221,17 +289,19 @@ impl Api {
 }
 
 pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
-    let Some(session) = app.session.as_ref() else {
-        return;
-    };
     let Some(mode) = app.direct.groups.dialog.as_ref() else {
         return;
     };
-    let viewer = &session.user.id;
     let dialog = match mode {
         Dialog::Create => None,
         Dialog::Manage(id) => app.direct.channels.iter().find(|dialog| &dialog.id == id),
     };
+    let viewer = match mode {
+        Dialog::Create => app.social_session(),
+        Dialog::Manage(id) => app.session_for_space(id),
+    }
+    .map(|session| session.user.id.clone())
+    .unwrap_or_default();
     let create = matches!(mode, Dialog::Create);
     let friends = &app.direct.social.list.friends;
     let social = &app.direct.social;
@@ -277,17 +347,13 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
                 } else if let Some(error) = &social.error {
                     ui.label(RichText::new(error).color(DANGER));
                 }
-                let _ = friend_picker(ui, ctx, state, friends, viewer, None);
+                let _ = friend_picker(ui, ctx, state, friends, &viewer, None);
                 if ui_style::primary(ui, "Создать диалог", state.selected.len() >= 2).clicked()
                 {
                     next = Some(Action::Create(state.selected.iter().cloned().collect()));
                 }
             } else if let Some(dialog) = dialog {
-                if !dialog.is_local_to(session) {
-                    ui.label("Связанные с другими серверами группы доступны для просмотра.");
-                } else {
-                    next = manage(ui, ctx, state, dialog, viewer, friends);
-                }
+                next = manage(ui, ctx, state, dialog, &viewer, friends);
             } else {
                 ui.label("Диалог недоступен.");
             }

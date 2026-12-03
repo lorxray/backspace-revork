@@ -177,9 +177,10 @@ impl App {
     }
 
     fn request_chat_search(&mut self, request: Request) {
+        let session = self.chat_session().cloned();
         let (Some(search), Some(session), Some(channel)) = (
             self.chat_search.as_mut(),
-            self.session.clone(),
+            session,
             self.selected_channel.clone(),
         ) else {
             return;
@@ -221,7 +222,7 @@ impl App {
                                 ("limit", PAGE.to_string()),
                                 ("offset", offset.to_string()),
                             ]);
-                        let (messages, total) = if kind == ChatKind::Channel {
+                        let (mut messages, total) = if kind == ChatKind::Channel {
                             let page: Page<ChatMessage> = read_json(req).await?;
                             (page.results, page.total_count)
                         } else {
@@ -231,6 +232,9 @@ impl App {
                                 page.total_count,
                             )
                         };
+                        for message in &mut messages {
+                            message.channel_id.clone_from(&channel);
+                        }
                         Ok(ResultData::Matches {
                             messages,
                             total,
@@ -254,6 +258,9 @@ impl App {
                                 .map(ChatMessage::from)
                                 .collect()
                         };
+                        for message in &mut messages {
+                            message.channel_id.clone_from(&channel);
+                        }
                         messages.sort_by(crate::message_order);
                         Ok(ResultData::Context { target, messages })
                     }

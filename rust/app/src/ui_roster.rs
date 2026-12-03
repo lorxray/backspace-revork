@@ -100,7 +100,7 @@ impl Presence {
 pub(crate) struct Role {
     pub(crate) id: String,
     pub(crate) name: String,
-    color: String,
+    pub(crate) color: String,
     pub(crate) position: i32,
     pub(crate) permissions: Option<String>,
 }
@@ -120,6 +120,7 @@ impl Member {
     }
 
     pub(crate) fn top_role_position(&self, space: &str) -> i32 {
+        let space = crate::federation::wire_id(space);
         self.roles
             .iter()
             .filter(|role| role.id != space)
@@ -267,20 +268,22 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
                         if let Some(selected) =
                             member_row(ui, app, member, member.user_id == details.owner_id)
                         {
-                            action = Some((member.user_id.clone(), selected));
+                            action = Some((member.user.account.clone(), selected));
                         }
                     }
                     ui.add_space(16.0);
                 }
             });
         });
-    if let Some((user_id, action)) = action {
+    if let Some((user, action)) = action {
         match action {
             ProfileAction::Contact => {
-                app.show_direct();
-                app.open_direct_chat(user_id);
+                if let Some(origin) = app.space_session().map(|session| session.origin.clone()) {
+                    app.show_direct();
+                    app.open_direct_person(user, origin);
+                }
             }
-            ProfileAction::Moderate => app.open_moderation(user_id),
+            ProfileAction::Moderate => app.open_moderation(user.id),
         }
     }
 }
@@ -470,8 +473,7 @@ fn profile_details(
         });
     }
     let can_contact = app
-        .session
-        .as_ref()
+        .space_session()
         .is_some_and(|session| session.user.id != account.id);
     let contact = can_contact
         && ui

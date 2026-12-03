@@ -44,9 +44,9 @@ async fn publish_tone(room: &Room) -> NativeAudioSource {
     source
 }
 
-async fn feed_tone(source: NativeAudioSource, frequency: f64) {
+async fn feed_tone(source: NativeAudioSource, frequency: f64, frames: usize) {
     let mut tick = time::interval(Duration::from_millis(10));
-    for frame in 0..180 {
+    for frame in 0..frames {
         tick.tick().await;
         source
             .capture_frame(&AudioFrame {
@@ -143,14 +143,35 @@ async fn isolated_server_native_media_transmits_both_ways() {
     .expect("connect two native LiveKit clients");
     let (source_a, source_b) = tokio::join!(publish_tone(&a), publish_tone(&b));
     tokio::join!(
-        feed_tone(source_a, 700.0),
-        feed_tone(source_b, 1100.0),
+        feed_tone(source_a, 700.0, 180),
+        feed_tone(source_b, 1100.0, 180),
         hear_tone(&mut events_a, 1100.0, 700.0),
         hear_tone(&mut events_b, 700.0, 1100.0),
     );
     let (a, b) = tokio::join!(a.close(), b.close());
     a.expect("close the first room connection");
     b.expect("close the second room connection");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a loopback Chromium peer running the same LiveKit SDK as the web renderer"]
+async fn isolated_server_native_browser_audio_round_trip() {
+    let url = fixture("BACKSPACE_NATIVE_TEST_BROWSER_ROOM");
+    let grant = fixture("BACKSPACE_NATIVE_TEST_BROWSER_TOKEN");
+    assert!(url.starts_with("ws://127.0.0.1:"));
+    let (room, mut events) = time::timeout(
+        Duration::from_secs(20),
+        Room::connect(&url, &grant, RoomOptions::default()),
+    )
+    .await
+    .expect("the browser peer has a handshake deadline")
+    .expect("connect to the Web SDK peer");
+    let source = publish_tone(&room).await;
+    tokio::join!(
+        feed_tone(source, 700.0, 400),
+        hear_tone(&mut events, 1100.0, 700.0)
+    );
+    room.close().await.expect("close the mixed-client room");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -165,7 +186,19 @@ async fn isolated_server_native_microphone_pipeline_transmits_pcm() {
     let listener_token = fixture("BACKSPACE_NATIVE_TEST_MICROPHONE_LISTENER_TOKEN");
     let mut publisher = time::timeout(
         Duration::from_secs(20),
-        voice::connect(&url, &publisher_token, Default::default()),
+        voice::connect(
+            &url,
+            &publisher_token,
+            crate::audio_devices::Selection {
+                processing: crate::microphone::Preferences {
+                    echo: false,
+                    auto_gain: false,
+                    rnnoise: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ),
     )
     .await
     .expect("the publisher handshake has a deadline")

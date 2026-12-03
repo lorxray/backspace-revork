@@ -89,35 +89,47 @@ impl CameraUi {
     }
 
     pub(crate) fn button(&mut self, ui: &mut Ui, runtime: &Handle, room: Option<&Room>) {
-        if let Some(capture) = &self.capture {
+        let clicked = if let Some(capture) = &self.capture {
             let label = match (&*capture.updates.borrow(), capture.stop.is_some()) {
                 (_, false) => "Камера выключается…",
                 (CaptureState::Starting, true) => "Отменить включение камеры",
                 _ => "Выключить камеру",
             };
-            if camera_control(ui, label, capture.stop.is_some(), self.is_broadcasting()).clicked() {
-                self.stop();
-            }
-        } else if camera_control(
-            ui,
-            "Включить камеру",
-            room.is_some_and(camera_available),
-            false,
-        )
-        .clicked()
-        {
-            self.status = None;
-            let (send, receive) = oneshot::channel();
-            self.devices = Some(DeviceMenu::Loading(receive));
-            let repaint = ui.ctx().clone();
-            runtime.spawn_blocking(move || {
-                let _ = send.send(camera_capture::cameras());
-                repaint.request_repaint();
-            });
+            camera_control(ui, label, capture.stop.is_some(), self.is_broadcasting()).clicked()
+        } else {
+            camera_control(
+                ui,
+                "Включить камеру",
+                room.is_some_and(camera_available),
+                false,
+            )
+            .clicked()
+        };
+        if clicked {
+            self.toggle(ui.ctx(), runtime, room);
         }
         if let Some(status) = &self.status {
             ui.label(RichText::new(status).size(13.0));
         }
+    }
+
+    pub(crate) fn toggle(&mut self, ctx: &Context, runtime: &Handle, room: Option<&Room>) -> bool {
+        if self.capture.is_some() {
+            self.stop();
+            return false;
+        }
+        if self.devices.take().is_some() || !room.is_some_and(camera_available) {
+            return false;
+        }
+        self.status = None;
+        let (send, receive) = oneshot::channel();
+        self.devices = Some(DeviceMenu::Loading(receive));
+        let repaint = ctx.clone();
+        runtime.spawn_blocking(move || {
+            let _ = send.send(camera_capture::cameras());
+            repaint.request_repaint();
+        });
+        true
     }
 
     pub(crate) fn menu(&mut self, ctx: &Context, runtime: &Handle, room: Option<Arc<Room>>) {

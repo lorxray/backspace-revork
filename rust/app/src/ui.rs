@@ -99,6 +99,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         ui_login::render(ctx, app);
         return;
     }
+    crate::federation::show(ctx, app);
     if app.stream_viewer.fullscreen && app.watched_video.is_some() {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.set_stream_fullscreen(false);
@@ -470,15 +471,15 @@ pub(crate) fn initials(name: &str) -> String {
 }
 
 pub(crate) fn user_avatar(ui: &mut Ui, app: &App, user: &User, size: f32) -> egui::Response {
+    let origin = user.delivered_by.as_ref();
     let user = app.current_profile(user);
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
         let corner = (size / 2.0) as u8;
-        if let Some(texture) = user
-            .avatar
-            .as_deref()
-            .and_then(|url| app.profile_image(url))
-        {
+        if let Some(texture) = user.avatar.as_deref().and_then(|url| match origin {
+            Some(origin) => app.profile_image_at(origin, url),
+            None => app.profile_image(url),
+        }) {
             paint_avatar_texture(ui, &texture, rect, corner);
         } else {
             const PALETTE: [[u32; 2]; 7] = [

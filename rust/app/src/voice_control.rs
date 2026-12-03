@@ -54,6 +54,7 @@ pub(crate) enum Event {
 pub(crate) enum Target {
     Space(String),
     Direct(String),
+    Granted(crate::api::VoiceToken),
 }
 
 async fn cancelled(control: &mut watch::Receiver<Option<Preferences>>) {
@@ -81,9 +82,10 @@ pub(crate) async fn run<F, Response>(
     }
     let initial_devices = devices.borrow_and_update().clone();
     let connect = async {
-        let grant = match &target {
-            Target::Space(channel) => api.voice_token(&session, channel).await,
-            Target::Direct(channel) => api.dm_voice_token(&session, channel).await,
+        let grant = match target {
+            Target::Space(channel) => api.voice_token(&session, &channel).await,
+            Target::Direct(channel) => api.dm_voice_token(&session, &channel).await,
+            Target::Granted(grant) => Ok(grant),
         }
         .map_err(|error| match error {
             crate::api::ApiError::Rejected { code, .. } if code == "voice_disabled" => {
@@ -141,8 +143,8 @@ pub(crate) async fn run<F, Response>(
                     break None;
                 }
                 let requested = devices.borrow_and_update().clone();
-                let problem = call.select_devices(requested).err();
-                if !notify(Event::AudioProblem(problem)).await {
+                call.select_devices(requested).await;
+                if !notify(Event::AudioProblem(call.audio_problem())).await {
                     break None;
                 }
             }
@@ -190,6 +192,9 @@ pub(crate) async fn run<F, Response>(
                 if !notify(Event::Applied { requested: desired, preferences: applied, problem }).await {
                     break None;
                 }
+                if !notify(Event::AudioProblem(call.audio_problem())).await {
+                    break None;
+                }
             },
             event = call.next_event() => {
                 let event = match event {
@@ -206,6 +211,7 @@ pub(crate) async fn run<F, Response>(
                     },
                     Some(CallEvent::PublishPermissionsChanged) => Event::PublishPermissionsChanged,
                     Some(CallEvent::SpeakersChanged) => Event::SpeakersChanged,
+                    Some(CallEvent::MicrophoneProcessingChanged) => Event::AudioProblem(call.audio_problem()),
                     Some(CallEvent::StreamWatcher { identity, watching }) => Event::StreamWatcher { identity, watching },
                     Some(CallEvent::StreamEnded(identity)) => Event::StreamEnded(identity),
                     Some(CallEvent::MicrophoneFailed(problem)) => {

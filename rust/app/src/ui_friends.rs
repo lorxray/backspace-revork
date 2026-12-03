@@ -78,7 +78,8 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
     let mut open = None;
     let mut change = None;
     let mut retry = false;
-    let Some(viewer) = app.session.as_ref().map(|session| session.user.id.clone()) else {
+    let Some(viewer) = app.social_session().map(|session| session.user.id.clone()) else {
+        ui.label("Подключитесь к домашнему серверу, чтобы управлять друзьями.");
         return;
     };
     ScrollArea::vertical()
@@ -98,7 +99,10 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                     }
                     if social.tab == Tab::Add {
                         ui.label(RichText::new("Добавить в друзья").font(semibold(19.0)));
-                        ui.label(RichText::new("Введите имя пользователя").color(SECONDARY));
+                        ui.label(
+                            RichText::new("Введите имя пользователя или адрес имя@сервер")
+                                .color(SECONDARY),
+                        );
                         let id = ui.make_persistent_id("friend-handle");
                         let enter = ui.memory(|memory| memory.has_focus(id)) && plain_enter(ui);
                         ui.add(

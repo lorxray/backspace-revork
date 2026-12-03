@@ -30,6 +30,7 @@ pub(crate) struct Preferences {
     pub(crate) sound_effects: u16,
     pub(crate) all_message_sounds: bool,
     pub(crate) start_minimized: bool,
+    pub(crate) desktop: crate::desktop::Preferences,
     pub(crate) recent_voice_gifs: Vec<String>,
 }
 
@@ -45,6 +46,7 @@ impl Default for Preferences {
             sound_effects: 100,
             all_message_sounds: false,
             start_minimized: false,
+            desktop: crate::desktop::Preferences::default(),
             recent_voice_gifs: Vec::new(),
         }
     }
@@ -144,6 +146,38 @@ impl Profile {
 
     pub(crate) fn forget_session(&self) -> io::Result<()> {
         if let Some(path) = self.path("session.dpapi")
+            && let Err(error) = fs::remove_file(path)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn federation(&self) -> io::Result<Option<crate::federation::Cache>> {
+        let Some(path) = self.path("federation.dpapi") else {
+            return Ok(None);
+        };
+        let data = match fs::read(path) {
+            Ok(data) if data.len() <= 256 * 1024 => data,
+            Ok(_) => return Err(io::Error::other("invalid federation cache size")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let data = crypt(&data, false)?;
+        Ok(Some(serde_json::from_slice(&data)?))
+    }
+
+    pub(crate) fn save_federation(&self, cache: &crate::federation::Cache) -> io::Result<()> {
+        if self.0.is_none() {
+            return Ok(());
+        }
+        let bytes = Zeroizing::new(serde_json::to_vec(cache)?);
+        self.write("federation.dpapi", &crypt(&bytes, true)?)
+    }
+
+    pub(crate) fn forget_federation(&self) -> io::Result<()> {
+        if let Some(path) = self.path("federation.dpapi")
             && let Err(error) = fs::remove_file(path)
             && error.kind() != io::ErrorKind::NotFound
         {

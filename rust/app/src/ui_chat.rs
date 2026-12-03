@@ -1,8 +1,8 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use eframe::egui::{
     Align, Align2, Button, Color32, Event, FontId, Frame, Key, KeyboardShortcut, Label, Layout,
-    Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextEdit,
-    TextStyle, Ui, WidgetInfo, WidgetType,
+    Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextStyle, Ui,
+    WidgetInfo, WidgetType,
     epaint::{CubicBezierShape, Shape},
     vec2,
 };
@@ -28,7 +28,7 @@ const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
 const ROW_INSET: i8 = 20;
 
 fn current_direct(app: &App) -> Option<(&DirectChannel, &User)> {
-    let viewer = &app.session.as_ref()?.user;
+    let viewer = &app.chat_session()?.user;
     let id = app.selected_channel.as_deref()?;
     app.direct
         .channels
@@ -78,7 +78,7 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     } else {
         0.0
     };
-    let connection_space = if app.socket_ready {
+    let connection_space = if app.chat_socket_ready() {
         20.0
     } else if width < 385.0 {
         149.0
@@ -166,7 +166,7 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                     let (divider, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
                     ui.painter().rect_filled(divider, 0, BORDER);
                 }
-                if app.socket_ready {
+                if app.chat_socket_ready() {
                     let (rect, response) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
                     ui.painter().circle_filled(rect.center(), 3.0, ONLINE);
                     response.on_hover_text("На связи");
@@ -248,6 +248,7 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     if focus_reply {
         ui.memory_mut(|memory| memory.request_focus(edit_id));
     }
+    let completed_mention = crate::chat_mentions::complete(ui, app, edit_id);
     let hint = match (app.chat_kind, current_title(app)) {
         (ChatKind::Channel, Some(name)) if is_voice_chat(app) => format!("Написать в {name}"),
         (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
@@ -258,7 +259,8 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     app.show_typing(ui);
     let show_send = app.sending || !app.draft.trim().is_empty() || app.has_staged_attachments();
     let can_send = !app.sending && app.can_send_attachments();
-    let submit_by_key = ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
+    let submit_by_key =
+        !completed_mention && ui.memory(|memory| memory.has_focus(edit_id)) && plain_enter(ui);
     let mut submit_by_click = false;
     let mut add_attachment = false;
     let mut paste_attachment = false;
@@ -318,24 +320,16 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                         .auto_shrink([false, true])
                         .max_height(input_limit)
                         .show(ui, |ui| {
-                            typed = ui
-                                .add(
-                                    TextEdit::multiline(&mut app.draft)
-                                        .id(edit_id)
-                                        .font(TextStyle::Body)
-                                        .text_color(MESSAGE)
-                                        .hint_text(RichText::new(hint).color(TERTIARY))
-                                        .desired_rows(1)
-                                        .desired_width(input_width)
-                                        .frame(false)
-                                        .margin(Margin::symmetric(4, 6))
-                                        .return_key(KeyboardShortcut::new(
-                                            Modifiers::SHIFT,
-                                            Key::Enter,
-                                        )),
-                                )
-                                .on_hover_text("Enter — отправить, Shift+Enter — новая строка")
-                                .changed();
+                            typed = crate::chat_mentions::edit(ui, app, edit_id, |edit| {
+                                edit.font(TextStyle::Body)
+                                    .text_color(MESSAGE)
+                                    .hint_text(RichText::new(hint).color(TERTIARY))
+                                    .desired_rows(1)
+                                    .desired_width(input_width)
+                                    .frame(false)
+                                    .margin(Margin::symmetric(4, 6))
+                                    .return_key(KeyboardShortcut::new(Modifiers::SHIFT, Key::Enter))
+                            });
                         });
                 });
                 open_media = ui
@@ -579,7 +573,14 @@ fn message_row(
                     });
                 }
                 crate::message_actions::reply_quote(ui, app, message);
-                if !crate::ui_gifs::chat_image(ui, app, &message.content)
+                let image_embed = message
+                    .embeds
+                    .iter()
+                    .any(|embed| embed.replaces_plain_url(&message.content));
+                let gif_only =
+                    !image_embed && crate::ui_gifs::chat_image(ui, app, &message.content);
+                if !image_embed
+                    && !gif_only
                     && !crate::chat_media::show_message_sticker(ui, app, &message.content)
                     && (!message.content.is_empty() || message.attachments.is_empty())
                 {
@@ -587,6 +588,11 @@ fn message_row(
                 }
                 for attachment in &message.attachments {
                     crate::attachments::show(ui, app, attachment);
+                }
+                if !gif_only {
+                    for embed in &message.embeds {
+                        embed.show(ui, app);
+                    }
                 }
                 crate::message_actions::edited_indicator(ui, message);
                 react = crate::message_actions::reactions(ui, app, message);

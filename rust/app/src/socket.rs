@@ -44,6 +44,12 @@ pub(crate) enum Event {
         message_id: String,
     },
     Reaction(crate::message_actions::ReactionChange),
+    EmbedsResolved {
+        direct: bool,
+        channel_id: String,
+        message_id: String,
+        embeds: Vec<crate::chat_embeds::Embed>,
+    },
     Direct(DirectEvent),
     SocialChanged,
     DirectCall(dm_call::Event),
@@ -55,6 +61,13 @@ pub(crate) enum Event {
     ChannelUpdated {
         space: String,
         channel: Channel,
+    },
+    ChannelDeleted {
+        space: String,
+        channel: String,
+    },
+    SpaceAccessChanged {
+        space: String,
     },
     MemberChanged {
         space: String,
@@ -111,13 +124,15 @@ impl ChatCommand {
             Self::Typing {
                 channel,
                 direct: true,
-            } => json!({"type": "dm_typing_start", "dmChannelId": channel}),
+            } => {
+                json!({"type": "dm_typing_start", "dmChannelId": crate::federation::wire_id(&channel)})
+            }
             Self::Typing {
                 channel,
                 direct: false,
-            } => json!({"type": "typing_start", "channelId": channel}),
+            } => json!({"type": "typing_start", "channelId": crate::federation::wire_id(&channel)}),
             Self::Ack { channel, message } => {
-                json!({"type": "channel_ack", "channelId": channel, "messageId": message})
+                json!({"type": "channel_ack", "channelId": crate::federation::wire_id(&channel), "messageId": message})
             }
             Self::Reaction {
                 message_id,
@@ -198,6 +213,18 @@ enum Frame {
         message_id: String,
     },
     #[serde(rename_all = "camelCase")]
+    EmbedsResolved {
+        channel_id: String,
+        message_id: String,
+        embeds: Vec<crate::chat_embeds::Embed>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DmEmbedsResolved {
+        dm_channel_id: String,
+        message_id: String,
+        embeds: Vec<crate::chat_embeds::Embed>,
+    },
+    #[serde(rename_all = "camelCase")]
     ReactionAdded {
         message_id: String,
         reaction: crate::message_actions::Reaction,
@@ -225,10 +252,19 @@ enum Frame {
         alias = "friend_removed"
     )]
     SocialChanged,
-    #[serde(rename_all = "camelCase")]
+    #[serde(alias = "channel_created", rename_all = "camelCase")]
     ChannelUpdated {
         space_id: String,
         channel: Channel,
+    },
+    #[serde(rename_all = "camelCase")]
+    ChannelDeleted {
+        space_id: String,
+        channel_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SpaceAccessChanged {
+        space_id: String,
     },
     #[serde(
         rename = "member_joined",
@@ -332,7 +368,7 @@ async fn update_presence(
         if channel_changed && !next.direct {
             send_frame(
                 socket,
-                json!({ "type": "voice_join", "channelId": next.channel }),
+                json!({ "type": "voice_join", "channelId": crate::federation::wire_id(&next.channel) }),
             )
             .await?;
         }
@@ -489,6 +525,26 @@ where
                     name,
                 },
                 Ok(Frame::MessageUpdated { message }) if ready => Event::Changed(message),
+                Ok(Frame::EmbedsResolved {
+                    channel_id,
+                    message_id,
+                    embeds,
+                }) if ready => Event::EmbedsResolved {
+                    direct: false,
+                    channel_id,
+                    message_id,
+                    embeds,
+                },
+                Ok(Frame::DmEmbedsResolved {
+                    dm_channel_id,
+                    message_id,
+                    embeds,
+                }) if ready => Event::EmbedsResolved {
+                    direct: true,
+                    channel_id: dm_channel_id,
+                    message_id,
+                    embeds,
+                },
                 Ok(Frame::MessageDeleted {
                     channel_id,
                     message_id,
@@ -522,6 +578,16 @@ where
                     space: space_id,
                     channel,
                 },
+                Ok(Frame::ChannelDeleted {
+                    space_id,
+                    channel_id,
+                }) if ready => Event::ChannelDeleted {
+                    space: space_id,
+                    channel: channel_id,
+                },
+                Ok(Frame::SpaceAccessChanged { space_id }) if ready => {
+                    Event::SpaceAccessChanged { space: space_id }
+                }
                 Ok(Frame::MemberChanged { space_id, member }) if ready => Event::MemberChanged {
                     space: space_id,
                     member,

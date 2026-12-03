@@ -284,7 +284,7 @@ impl App {
                 self.gif_picker.target = None;
             }
             Destination::Voice { space, channel } => {
-                let Some(session) = self.session.clone() else {
+                let Some(session) = self.session_for_space(&space).cloned() else {
                     return;
                 };
                 if self.selected_space.as_deref() != Some(&space)
@@ -355,17 +355,22 @@ impl App {
             .and_then(|value| value.parse::<u128>().ok())
             .map_or_else(
                 || {
-                    self.session
-                        .as_ref()
+                    self.space_session()
                         .is_some_and(|session| session.user.id == details.owner_id)
                 },
                 |bits| bits & 0b101 != 0,
             )
     }
 
-    pub(crate) fn apply_channel_update(&mut self, space: &str, channel: Channel) {
+    pub(crate) fn apply_channel_update(&mut self, space: &str, mut channel: Channel) {
         if self.selected_space.as_deref() != Some(space) {
             return;
+        }
+        if crate::federation::scoped_parts(space).is_some()
+            && crate::federation::scoped_parts(&channel.id).is_none()
+            && let Some(origin) = self.session_for_space(space).map(|session| &session.origin)
+        {
+            channel.id = crate::federation::scoped_id(origin, &channel.id);
         }
         if let Some(current) = self.channels.iter_mut().find(|item| item.id == channel.id) {
             let mut next = channel;
@@ -377,7 +382,7 @@ impl App {
     }
 
     pub(crate) fn gif_texture(&self, url: &Url, animate: bool) -> LoadImage {
-        let Some(session) = self.session.as_ref() else {
+        let Some(session) = self.chat_session() else {
             return LoadImage::Unavailable;
         };
         self.gif_assets.get(

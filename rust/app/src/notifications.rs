@@ -53,6 +53,16 @@ pub(crate) struct Setting {
 }
 
 impl Setting {
+    pub(crate) fn scoped(mut self, origin: Option<&url::Url>) -> Self {
+        if let Some(origin) = origin {
+            self.space_id = crate::federation::scoped_id(origin, &self.space_id);
+            self.channel_id = self
+                .channel_id
+                .map(|id| crate::federation::scoped_id(origin, &id));
+        }
+        self
+    }
+
     fn target(&self) -> Target {
         match &self.channel_id {
             Some(id) => Target::Channel(id.clone()),
@@ -67,7 +77,7 @@ impl Setting {
 
 #[derive(Deserialize)]
 pub(crate) struct List {
-    settings: Vec<Setting>,
+    pub(crate) settings: Vec<Setting>,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -111,6 +121,13 @@ fn merge(settings: &mut HashMap<Target, Setting>, incoming: Setting) {
 }
 
 impl State {
+    pub(crate) fn drop_origin(&mut self, origin: &url::Url) {
+        self.settings.retain(|_, setting| {
+            crate::federation::scoped_parts(&setting.space_id)
+                .is_none_or(|(source, _)| source != origin.as_str())
+        });
+    }
+
     fn setting(&self, target: &Target) -> Option<&Setting> {
         self.settings.get(target)
     }
@@ -194,11 +211,14 @@ impl App {
         }
         let (_, pending) = self.notifications.during_load.take().unwrap();
         if let Ok(list) = result {
-            self.notifications.settings = list
+            self.notifications
                 .settings
-                .into_iter()
-                .map(|setting| (setting.target(), setting))
-                .collect();
+                .retain(|_, setting| crate::federation::scoped_parts(&setting.space_id).is_some());
+            self.notifications.settings.extend(
+                list.settings
+                    .into_iter()
+                    .map(|setting| (setting.target(), setting)),
+            );
         }
         for setting in pending.into_values() {
             merge(&mut self.notifications.settings, setting);
@@ -209,9 +229,13 @@ impl App {
         if self.notifications.editing.is_some() {
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let id = match &change.target {
+            Target::Space(id) | Target::Channel(id) => id,
+        };
+        let Some(session) = self.session_for_space(id).cloned() else {
             return;
         };
+        let peer = crate::federation::scoped_parts(id).is_some();
         let api = self.api.clone();
         self.notifications.editing = Some(change.target.clone());
         self.notifications.error = None;
@@ -226,7 +250,9 @@ impl App {
                     Method::PATCH,
                     ["api", scope, id, "notification-settings"],
                 )?;
-                read_json(request.json(&change.payload)).await
+                read_json::<Setting>(request.json(&change.payload))
+                    .await
+                    .map(|setting| setting.scoped(peer.then_some(&session.origin)))
             }
             .await;
             Update::NotificationSaved {

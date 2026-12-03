@@ -23,6 +23,9 @@ LiveKit 1.9.11 version Backspace ships.
 Windows WASAPI supplies mono PCM to a LiveKit microphone track. LiveKit's
 platform audio module handles playback. The client opens microphone capture
 after the user enables it and stops it when the microphone is muted.
+The native microphone chain applies WebRTC echo cancellation and automatic
+gain, an optional activation threshold, and the RNNoise implementation from
+nnnoiseless. WASAPI provides the Backspace playback reference. [nnnoiseless](https://docs.rs/nnnoiseless/0.5.2/nnnoiseless/)
 The screen and system-audio milestone can use Windows Graphics Capture and WASAPI
 and publish distinct video and audio tracks in LiveKit. [LiveKit SDK](https://github.com/livekit/rust-sdks) ·
 [Windows Graphics Capture](https://learn.microsoft.com/en-us/windows/apps/develop/media-authoring-processing/screen-capture) ·
@@ -38,8 +41,10 @@ Windows build and has no default-endpoint fallback.
 
 LiveKit receives distinct screen video and system audio tracks. The viewer
 subscribes to the selected participant. Deafen also silences incoming screen
-audio. Ending a share, losing a required permission, or disconnecting stops
-the source. After a reconnect the sharer can choose the source again.
+audio. Source swaps stage the new capture before sending its frames over the
+existing video publication. Toggling audio changes the audio publication.
+Ending a share, losing video publish permission, or disconnecting stops the
+capture. Losing audio publish permission stops the loopback track.
 The [Windows picker API](https://learn.microsoft.com/en-us/uwp/api/windows.graphics.capture.graphicscapturepicker)
 and [application loopback API](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/)
 define the capture boundaries.

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::Arc, time::Duration};
+use std::{borrow::Cow, future::Future, sync::Arc, time::Duration};
 
 use livekit::{
     options::{VideoCodec, VideoEncoding},
@@ -14,11 +14,15 @@ use livekit::{
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
     },
 };
-use tokio::{sync::oneshot, time::timeout};
+use tokio::{
+    sync::{mpsc, watch},
+    task::JoinHandle,
+    time::timeout,
+};
 
 use crate::{
-    audio_capture::{self, AudioCapture, CaptureMode},
-    screen_capture::ScreenSelection,
+    audio_capture::{self, AudioCapture, AudioFrames, CaptureMode},
+    screen_capture::{ScreenCapture, ScreenSelection},
 };
 
 const SHARE_TIMEOUT: Duration = Duration::from_secs(8);
@@ -50,7 +54,8 @@ impl Default for Config {
 struct Tracks {
     room: Arc<Room>,
     video: Option<LocalVideoTrack>,
-    audio: Option<LocalAudioTrack>,
+    audio: Option<SystemAudio>,
+    started: bool,
 }
 
 impl Tracks {
@@ -59,7 +64,8 @@ impl Tracks {
             track.mute();
         }
         if let Some(track) = &self.audio {
-            track.mute();
+            track.track.mute();
+            track.task.abort();
         }
     }
 
@@ -71,11 +77,23 @@ impl Tracks {
             }
         };
         let audio = async {
-            if let Some(track) = &self.audio {
-                let _ = local.unpublish_track(&track.sid()).await;
+            if let Some(audio) = &self.audio {
+                let _ = local.unpublish_track(&audio.track.sid()).await;
             }
         };
         let _ = timeout(STOP_TIMEOUT, async { tokio::join!(video, audio) }).await;
+    }
+
+    async fn stop_audio(&mut self) {
+        if let Some(audio) = self.audio.take() {
+            let sid = audio.track.sid();
+            drop(audio);
+            let _ = timeout(
+                STOP_TIMEOUT,
+                self.room.local_participant().unpublish_track(&sid),
+            )
+            .await;
+        }
     }
 }
 
@@ -83,6 +101,52 @@ impl Drop for Tracks {
     fn drop(&mut self) {
         self.disable();
     }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Active {
+    pub(crate) monitor: bool,
+    pub(crate) audio: bool,
+}
+
+pub(crate) enum Command {
+    Replace(ScreenSelection, bool),
+    Audio(bool),
+}
+
+pub(crate) enum Event {
+    Started(Active),
+    Changed(Active, Option<String>),
+}
+
+pub(crate) struct Control {
+    pub(crate) stop: watch::Receiver<bool>,
+    pub(crate) commands: mpsc::Receiver<Command>,
+}
+
+struct SystemAudio {
+    track: LocalAudioTrack,
+    task: JoinHandle<Result<(), String>>,
+}
+
+impl Drop for SystemAudio {
+    fn drop(&mut self) {
+        self.track.mute();
+        self.task.abort();
+    }
+}
+
+struct Prepared {
+    capture: ScreenCapture,
+    first: VideoFrame<I420Buffer>,
+}
+
+async fn stopped(stop: &watch::Receiver<bool>) {
+    let _ = stop.clone().wait_for(|requested| *requested).await;
+}
+
+fn is_stopping(stop: &watch::Receiver<bool>) -> bool {
+    *stop.borrow() || stop.has_changed().is_err()
 }
 
 pub(crate) fn can_publish(room: &Room, include_audio: bool) -> bool {
@@ -184,15 +248,15 @@ pub(crate) fn video_track(
     (source, track, options)
 }
 
-pub(crate) async fn run(
+pub(crate) async fn run<Response: Future<Output = ()> + Send>(
     room: Arc<Room>,
     selection: ScreenSelection,
     include_audio: bool,
     config: Config,
-    mut stop: oneshot::Receiver<()>,
-    active: impl AsyncFnOnce(),
+    control: Control,
+    report: impl FnMut(Event) -> Response + Send,
 ) -> Result<(), String> {
-    if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+    if is_stopping(&control.stop) {
         return Ok(());
     }
     if (include_audio && !selection.is_monitor())
@@ -205,22 +269,19 @@ pub(crate) async fn run(
         room,
         video: None,
         audio: None,
+        started: false,
     };
-    let mut started = false;
     let result = share(
         &mut tracks,
         selection,
         include_audio,
         config,
-        &mut stop,
-        async || {
-            started = true;
-            active().await;
-        },
+        control,
+        report,
     )
     .await;
     tracks.disable();
-    if started {
+    if tracks.started {
         let local = tracks.room.local_participant();
         let packet = DataPacket {
             payload: br#"{"type":"stream_stop"}"#.to_vec(),
@@ -233,58 +294,37 @@ pub(crate) async fn run(
     result
 }
 
-async fn share(
+async fn share<Response: Future<Output = ()> + Send>(
     tracks: &mut Tracks,
     selection: ScreenSelection,
     include_audio: bool,
     config: Config,
-    stop: &mut oneshot::Receiver<()>,
-    active: impl AsyncFnOnce(),
+    control: Control,
+    report: impl FnMut(Event) -> Response + Send,
 ) -> Result<(), String> {
-    let mut capture = selection
-        .start(config.fps)
-        .map_err(|error| error.to_string())?;
-    let first = tokio::select! {
+    let monitor = selection.is_monitor();
+    let prepared = tokio::select! {
         biased;
-        _ = &mut *stop => return Ok(()),
-        frame = timeout(SHARE_TIMEOUT, capture.next_frame()) => {
-            frame.map_err(|_| "Windows не вернула изображение выбранного источника.")?
-                .map_err(|error| error.to_string())?
-        }
+        _ = stopped(&control.stop) => return Ok(()),
+        result = prepare(selection, config) => result?,
     };
-    let first = match first {
-        Some(frame) => video_frame(frame.width, frame.height, &frame.bgra, 0, config.resolution)
-            .ok_or("Размер изображения выбранного источника не поддерживается.")?,
-        None => return Ok(()),
-    };
-    let loopback = if include_audio {
-        let input = tokio::select! {
-            biased;
-            _ = &mut *stop => return Ok(()),
-            result = timeout(SHARE_TIMEOUT, AudioCapture::start(CaptureMode::ExcludeBackspace)) => {
-                result.map_err(|_| "Windows не запустила захват системного звука вовремя.")?
-                    .map_err(|error| error.to_string())?
-            }
-        };
-        Some(input)
-    } else {
-        None
-    };
-    let (video_source, video, options) =
-        video_track(first.buffer.width(), first.buffer.height(), config);
+    let (source, video, options) = video_track(
+        prepared.first.buffer.width(),
+        prepared.first.buffer.height(),
+        config,
+    );
     video.mute();
     tracks.video = Some(video.clone());
     let local = tracks.room.local_participant();
     let publish = timeout(
         SHARE_TIMEOUT,
-        local.publish_track(LocalTrack::Video(video), options),
+        local.publish_track(LocalTrack::Video(video.clone()), options),
     );
     tokio::pin!(publish);
     tokio::select! {
         biased;
-        _ = &mut *stop => {
-            drop(capture);
-            drop(loopback);
+        _ = stopped(&control.stop) => {
+            drop(prepared);
             let _ = publish.await;
             return Ok(());
         }
@@ -292,99 +332,247 @@ async fn share(
     }
     .map_err(|_| "LiveKit не ответил на запрос публикации экрана.")?
     .map_err(|_| "LiveKit отклонил публикацию экрана.")?;
-    if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+    if include_audio {
+        tracks.audio = start_audio(&tracks.room, &control.stop).await?;
+    }
+    if is_stopping(&control.stop) {
         return Ok(());
     }
-    let (audio_source, _audio_guard, mut samples) = if let Some((guard, samples)) = loopback {
-        let source = NativeAudioSource::new(
-            AudioSourceOptions::default(),
-            audio_capture::SAMPLE_RATE,
-            audio_capture::SYSTEM_CHANNELS,
-            40,
-        );
-        let track = LocalAudioTrack::create_audio_track(
-            "screen-share-audio",
-            RtcAudioSource::Native(source.clone()),
-        );
-        track.mute();
-        tracks.audio = Some(track.clone());
-        let options = TrackPublishOptions {
-            source: TrackSource::ScreenshareAudio,
-            stream: "screen-share".into(),
-            dtx: false,
-            audio_encoding: Some(livekit::options::audio::MUSIC_HIGH_QUALITY_STEREO.encoding),
-            ..TrackPublishOptions::default()
-        };
-        let publish = timeout(
-            SHARE_TIMEOUT,
-            local.publish_track(LocalTrack::Audio(track), options),
-        );
-        tokio::pin!(publish);
-        tokio::select! {
-            biased;
-            _ = &mut *stop => {
-                drop(capture);
-                drop(guard);
-                let _ = publish.await;
-                return Ok(());
-            }
-            result = &mut publish => result,
-        }
-        .map_err(|_| "LiveKit не ответил на запрос публикации системного звука.")?
-        .map_err(|_| "LiveKit отклонил публикацию системного звука.")?;
-        (Some(source), Some(guard), Some(samples))
-    } else {
-        (None, None, None)
+
+    video.unmute();
+    tracks.started = true;
+    let active = Active {
+        monitor,
+        audio: tracks.audio.is_some(),
     };
-    if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-        return Ok(());
-    }
-    if let Some(track) = &tracks.video {
-        track.unmute();
-    }
-    if let Some(track) = &tracks.audio {
-        track.unmute();
-    }
-    video_source.capture_frame(&first);
+    let (changes, replacements) = mpsc::channel(1);
+    let stop = control.stop.clone();
+    let (video_result, ()) = tokio::join!(
+        pump_video(source, prepared, replacements, config, &stop),
+        apply_commands(tracks, active, config, control, changes, report)
+    );
+    video_result
+}
+
+async fn prepare(selection: ScreenSelection, config: Config) -> Result<Prepared, String> {
+    let mut capture = selection
+        .start(config.fps)
+        .map_err(|error| error.to_string())?;
+    let frame = timeout(SHARE_TIMEOUT, capture.next_frame())
+        .await
+        .map_err(|_| "Windows не вернула изображение выбранного источника.")?
+        .map_err(|error| error.to_string())?
+        .ok_or("Захват выбранного источника завершился.")?;
+    let first = video_frame(frame.width, frame.height, &frame.bgra, 0, config.resolution)
+        .ok_or("Размер изображения выбранного источника не поддерживается.")?;
+    Ok(Prepared { capture, first })
+}
+
+struct Replacement {
+    prepared: Prepared,
+    applied: tokio::sync::oneshot::Sender<()>,
+}
+
+async fn pump_video(
+    source: NativeVideoSource,
+    prepared: Prepared,
+    mut replacements: mpsc::Receiver<Replacement>,
+    config: Config,
+    stop: &watch::Receiver<bool>,
+) -> Result<(), String> {
+    let Prepared { mut capture, first } = prepared;
+    source.capture_frame(&first);
     drop(first);
-    tokio::select! {
-        biased;
-        _ = &mut *stop => return Ok(()),
-        _ = active() => {}
-    }
     loop {
         tokio::select! {
-            _ = &mut *stop => return Ok(()),
+            biased;
+            _ = stopped(stop) => return Ok(()),
+            replacement = replacements.recv() => {
+                let Some(Replacement { prepared, applied }) = replacement else {
+                    return Ok(());
+                };
+                capture = prepared.capture;
+                source.capture_frame(&prepared.first);
+                let _ = applied.send(());
+            }
             frame = capture.next_frame() => {
                 let Some(frame) = frame.map_err(|error| error.to_string())? else {
                     return Ok(());
                 };
-                if stop.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
-                    return Ok(());
-                }
                 if let Some(frame) = video_frame(frame.width, frame.height, &frame.bgra, 0, config.resolution) {
-                    video_source.capture_frame(&frame);
-                }
-            }
-            packet = async { samples.as_mut().unwrap().recv().await }, if samples.is_some() => {
-                let data = packet
-                    .ok_or("Windows остановила захват системного звука.")?
-                    .map_err(|error| error.to_string())?;
-                let frame = AudioFrame {
-                    samples_per_channel: audio_capture::SAMPLES_PER_CHANNEL,
-                    data: Cow::Owned(data),
-                    sample_rate: audio_capture::SAMPLE_RATE,
-                    num_channels: audio_capture::SYSTEM_CHANNELS,
-                };
-                let source = audio_source.as_ref().expect("the sample receiver has a LiveKit source");
-                tokio::select! {
-                    biased;
-                    _ = &mut *stop => return Ok(()),
-                    result = source.capture_frame(&frame) => {
-                        result.map_err(|_| "Не удалось отправить системный звук в LiveKit.")?;
-                    }
+                    source.capture_frame(&frame);
                 }
             }
         }
+    }
+}
+
+async fn apply_commands<Response: Future<Output = ()> + Send>(
+    tracks: &mut Tracks,
+    mut active: Active,
+    config: Config,
+    mut control: Control,
+    changes: mpsc::Sender<Replacement>,
+    mut report: impl FnMut(Event) -> Response + Send,
+) {
+    report(Event::Started(active)).await;
+    loop {
+        let error = tokio::select! {
+            biased;
+            _ = stopped(&control.stop) => return,
+            _ = changes.closed() => return,
+            command = control.commands.recv() => {
+                let Some(command) = command else { return };
+                apply_command(tracks, &mut active, config, &control.stop, &changes, command)
+                    .await
+                    .err()
+            }
+            result = async { (&mut tracks.audio.as_mut().expect("active audio task").task).await }, if tracks.audio.is_some() => {
+                tracks.stop_audio().await;
+                active.audio = false;
+                Some(match result {
+                    Ok(Err(error)) => error,
+                    _ => "Windows остановила захват системного звука.".into(),
+                })
+            }
+        };
+        report(Event::Changed(active, error)).await;
+    }
+}
+
+async fn apply_command(
+    tracks: &mut Tracks,
+    active: &mut Active,
+    config: Config,
+    stop: &watch::Receiver<bool>,
+    changes: &mpsc::Sender<Replacement>,
+    command: Command,
+) -> Result<(), String> {
+    let include_audio = match command {
+        Command::Audio(enabled) => enabled,
+        Command::Replace(selection, include_audio) => {
+            if !can_publish(&tracks.room, false) {
+                return Err("У вас нет разрешения на демонстрацию экрана в этом канале.".into());
+            }
+            let monitor = selection.is_monitor();
+            let prepared = tokio::select! {
+                biased;
+                _ = stopped(stop) => return Ok(()),
+                _ = changes.closed() => return Ok(()),
+                result = prepare(selection, config) => result?,
+            };
+            let include_audio = monitor && include_audio;
+            if !include_audio && active.audio {
+                tracks.stop_audio().await;
+                active.audio = false;
+            }
+            let (applied, wait) = tokio::sync::oneshot::channel();
+            if changes
+                .send(Replacement { prepared, applied })
+                .await
+                .is_err()
+                || wait.await.is_err()
+            {
+                return Ok(());
+            }
+            active.monitor = monitor;
+            include_audio
+        }
+    };
+
+    if include_audio && !active.monitor {
+        return Err("Системный звук доступен при захвате экрана.".into());
+    }
+    if include_audio && !active.audio {
+        tracks.audio = start_audio(&tracks.room, stop).await?;
+    } else if !include_audio && active.audio {
+        tracks.stop_audio().await;
+    }
+    active.audio = tracks.audio.is_some();
+    Ok(())
+}
+
+async fn start_audio(
+    room: &Room,
+    stop: &watch::Receiver<bool>,
+) -> Result<Option<SystemAudio>, String> {
+    if !can_publish(room, true) {
+        return Err("У вас нет разрешения на передачу системного звука.".into());
+    }
+    let (guard, samples) = tokio::select! {
+        biased;
+        _ = stopped(stop) => return Ok(None),
+        result = AudioCapture::start(CaptureMode::ExcludeBackspace) => {
+            result.map_err(|error| error.to_string())?
+        }
+    };
+    let source = NativeAudioSource::new(
+        AudioSourceOptions::default(),
+        audio_capture::SAMPLE_RATE,
+        audio_capture::SYSTEM_CHANNELS,
+        40,
+    );
+    let track = LocalAudioTrack::create_audio_track(
+        "screen-share-audio",
+        RtcAudioSource::Native(source.clone()),
+    );
+    track.mute();
+    let options = TrackPublishOptions {
+        source: TrackSource::ScreenshareAudio,
+        stream: "screen-share".into(),
+        dtx: false,
+        audio_encoding: Some(livekit::options::audio::MUSIC_HIGH_QUALITY_STEREO.encoding),
+        ..TrackPublishOptions::default()
+    };
+    let local = room.local_participant();
+    let publish = timeout(
+        SHARE_TIMEOUT,
+        local.publish_track(LocalTrack::Audio(track.clone()), options),
+    );
+    tokio::pin!(publish);
+    tokio::select! {
+        biased;
+        _ = stopped(stop) => {
+            drop(guard);
+            if let Ok(Ok(publication)) = publish.await {
+                let _ = timeout(STOP_TIMEOUT, local.unpublish_track(&publication.sid())).await;
+            }
+            return Ok(None);
+        }
+        result = &mut publish => result,
+    }
+    .map_err(|_| "LiveKit не ответил на запрос публикации системного звука.")?
+    .map_err(|_| "LiveKit отклонил публикацию системного звука.")?;
+    if is_stopping(stop) || !can_publish(room, true) {
+        drop(guard);
+        let _ = timeout(STOP_TIMEOUT, local.unpublish_track(&track.sid())).await;
+        return Ok(None);
+    }
+    track.unmute();
+    let task = tokio::spawn(pump_audio(guard, source, samples));
+    Ok(Some(SystemAudio { track, task }))
+}
+
+async fn pump_audio(
+    _capture: AudioCapture,
+    source: NativeAudioSource,
+    mut samples: AudioFrames,
+) -> Result<(), String> {
+    loop {
+        let data = samples
+            .recv()
+            .await
+            .ok_or("Windows остановила захват системного звука.")?
+            .map_err(|error| error.to_string())?;
+        let frame = AudioFrame {
+            samples_per_channel: audio_capture::SAMPLES_PER_CHANNEL,
+            data: Cow::Owned(data),
+            sample_rate: audio_capture::SAMPLE_RATE,
+            num_channels: audio_capture::SYSTEM_CHANNELS,
+        };
+        source
+            .capture_frame(&frame)
+            .await
+            .map_err(|_| "Не удалось отправить системный звук в LiveKit.")?;
     }
 }

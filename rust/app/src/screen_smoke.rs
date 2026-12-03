@@ -1,4 +1,4 @@
-use std::{borrow::Cow, f64::consts::TAU, time::Duration};
+use std::{borrow::Cow, f64::consts::TAU, sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use livekit::{
@@ -14,12 +14,16 @@ use livekit::{
         video_source::native::NativeVideoSource,
     },
 };
-use tokio::time;
+use tokio::{
+    sync::{mpsc, watch},
+    time,
+};
 
 use crate::{
     api::{Api, VoiceToken},
     camera_share,
     remote_video::{self, RemoteVideo},
+    screen_capture::{ScreenFrame, ScreenSelection},
     screen_share,
     voice::{self, Call, VideoTarget},
 };
@@ -125,6 +129,187 @@ async fn feed_video(source: NativeVideoSource) {
         tick.tick().await;
         source.capture_frame(&frame);
     }
+}
+
+async fn feed_screen(samples: mpsc::Sender<ScreenFrame>, bgra: [u8; 4]) {
+    let bgra = bgra.repeat((WIDTH * HEIGHT) as usize);
+    let mut tick = time::interval(Duration::from_millis(50));
+    while !samples.is_closed() {
+        tick.tick().await;
+        let _ = samples.try_send(ScreenFrame {
+            width: WIDTH,
+            height: HEIGHT,
+            bgra: bgra.clone(),
+        });
+    }
+}
+
+async fn see_solid(video: &RemoteVideo, red: bool) {
+    loop {
+        if let Some(frame) = video.frame() {
+            let center = ((frame.width * (frame.height / 2) + frame.width / 2) * 4) as usize;
+            let pixel = &frame.rgba[center..center + 4];
+            if (red && pixel[0] > 170 && pixel[2] < 90) || (!red && pixel[2] > 170 && pixel[0] < 90)
+            {
+                return;
+            }
+        }
+        time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires the isolated Backspace and LiveKit fixtures"]
+async fn isolated_server_native_live_source_retains_video_track() {
+    let (sender, viewer) = fixture_grants("BACKSPACE_NATIVE_TEST_SCREEN_CONTROLS_CHANNEL").await;
+    time::timeout(Duration::from_secs(30), async {
+        let (room, _) = Room::connect(sender.url.as_str(), &sender.token, RoomOptions::default())
+            .await
+            .expect("connect the publisher");
+        let room = Arc::new(room);
+        let local = room.local_participant();
+        let target = VideoTarget {
+            identity: local.identity().to_string(),
+            source: TrackSource::Screenshare,
+        };
+        let mut viewer = voice::connect(viewer.url.as_str(), &viewer.token, Default::default())
+            .await
+            .expect("connect the viewer");
+        let (first, original) = ScreenSelection::fixture(true);
+        let (second, replacement) = ScreenSelection::fixture(false);
+        let old_feed = tokio::spawn(feed_screen(original, [24, 50, 210, 255]));
+        let new_feed = tokio::spawn(feed_screen(replacement, [210, 50, 24, 255]));
+        let (stop, requested) = watch::channel(false);
+        let (send, commands) = mpsc::channel(1);
+        let (report, mut changes) = mpsc::channel(4);
+        let worker = tokio::spawn(screen_share::run(
+            room.clone(),
+            first,
+            false,
+            screen_share::Config {
+                codec: VideoCodec::VP8,
+                ..Default::default()
+            },
+            screen_share::Control {
+                stop: requested,
+                commands,
+            },
+            move |event| {
+                let report = report.clone();
+                async move {
+                    let _ = report.send(event).await;
+                }
+            },
+        ));
+        assert!(matches!(
+            changes.recv().await,
+            Some(screen_share::Event::Started(screen_share::Active {
+                monitor: true,
+                audio: false
+            }))
+        ));
+        let sid = local
+            .track_publications()
+            .into_values()
+            .find(|pubn| pubn.source() == TrackSource::Screenshare)
+            .expect("publish screen video")
+            .sid();
+        while !viewer
+            .video_offers()
+            .iter()
+            .any(|offer| offer.target == target)
+        {
+            viewer
+                .next_event()
+                .await
+                .expect("wait for initial publication");
+        }
+        viewer.watch_video(Some(target)).await;
+        let remote = loop {
+            if let Some((_, remote)) = viewer.current_video() {
+                break remote;
+            }
+            viewer.next_event().await.expect("subscribe to the screen");
+        };
+        let video = remote_video::spawn(remote, || {});
+        see_solid(&video, true).await;
+
+        if std::env::var_os("BACKSPACE_NATIVE_TEST_SYSTEM_LOOPBACK").is_some() {
+            for enabled in [true, false, true] {
+                assert!(
+                    send.send(screen_share::Command::Audio(enabled))
+                        .await
+                        .is_ok()
+                );
+                match changes.recv().await {
+                    Some(screen_share::Event::Changed(active, None)) => {
+                        assert_eq!(active.audio, enabled)
+                    }
+                    Some(screen_share::Event::Changed(_, Some(error))) => panic!("{error}"),
+                    _ => panic!("missing audio state after the toggle"),
+                }
+                let publications = local.track_publications();
+                assert!(publications.contains_key(&sid));
+                assert_eq!(
+                    publications
+                        .values()
+                        .any(|pubn| pubn.source() == TrackSource::ScreenshareAudio),
+                    enabled,
+                );
+            }
+        }
+
+        assert!(
+            send.send(screen_share::Command::Replace(second, false))
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            changes.recv().await,
+            Some(screen_share::Event::Changed(
+                screen_share::Active {
+                    monitor: false,
+                    audio: false
+                },
+                None
+            ))
+        ));
+        see_solid(&video, false).await;
+        assert!(local.track_publications().contains_key(&sid));
+        assert!(
+            local
+                .track_publications()
+                .values()
+                .all(|pubn| pubn.source() != TrackSource::ScreenshareAudio)
+        );
+        old_feed.await.expect("release the previous capture");
+
+        assert!(send.send(screen_share::Command::Audio(true)).await.is_ok());
+        assert!(matches!(
+            changes.recv().await,
+            Some(screen_share::Event::Changed(
+                screen_share::Active {
+                    monitor: false,
+                    audio: false
+                },
+                Some(_)
+            ))
+        ));
+        assert!(local.track_publications().contains_key(&sid));
+
+        stop.send(true).expect("stop the publication");
+        worker
+            .await
+            .expect("join the screen worker")
+            .expect("finish the stream");
+        new_feed.await.expect("release the last capture");
+        assert!(!local.track_publications().contains_key(&sid));
+        let (sender, viewer) = tokio::join!(room.close(), viewer.close());
+        sender.expect("close the publisher");
+        viewer.expect("close the viewer");
+    })
+    .await
+    .expect("change the source without replacing the video publication");
 }
 
 async fn feed_audio(source: NativeAudioSource) {

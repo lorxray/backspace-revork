@@ -15,7 +15,7 @@ pub(crate) struct Typing {
 
 impl App {
     pub(crate) fn announce_typing(&mut self) {
-        let (Some(channel), Some(sender)) = (&self.selected_channel, &self.chat_commands) else {
+        let (Some(channel), Some(sender)) = (&self.selected_channel, self.chat_socket()) else {
             return;
         };
         let now = Instant::now();
@@ -39,8 +39,7 @@ impl App {
     pub(crate) fn apply_typing(&mut self, channel: String, user: String, name: Option<String>) {
         if self.selected_channel.as_deref() != Some(&channel)
             || self
-                .session
-                .as_ref()
+                .chat_session()
                 .is_some_and(|session| session.user.id == user)
         {
             return;

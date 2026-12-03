@@ -125,7 +125,9 @@ impl App {
             self.direct.social.refresh = true;
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.social_session().cloned() else {
+            self.direct.social.error =
+                Some("Подключитесь к домашнему серверу, чтобы увидеть друзей.".into());
             return;
         };
         self.direct.social.loading = true;
@@ -137,7 +139,9 @@ impl App {
         if self.direct.social.busy {
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.social_session().cloned() else {
+            self.direct.social.error =
+                Some("Подключитесь к домашнему серверу, чтобы управлять друзьями.".into());
             return;
         };
         self.direct.social.busy = true;

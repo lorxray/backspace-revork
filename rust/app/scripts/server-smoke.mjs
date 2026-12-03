@@ -11,15 +11,19 @@ import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { startBrowserPeer } from './browser-peer.mjs';
 
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const tempRoot = await realpath(tmpdir());
 const scratch = await mkdtemp(path.join(tempRoot, 'backspace-native-smoke-'));
 const databasePath = path.join(scratch, 'backspace.db');
 const uploads = path.join(scratch, 'uploads');
-const serverDir = path.join(root, 'packages/server');
-let server;
+const serverDir = process.env.BACKSPACE_NATIVE_TEST_SERVER_DIR
+  ? path.resolve(process.env.BACKSPACE_NATIVE_TEST_SERVER_DIR)
+  : path.join(root, 'packages/server');
+const servers = [];
 let livekit;
+let browser;
 const livekitLog = [];
 
 async function reservePort() {
@@ -74,10 +78,11 @@ async function startLiveKit(binary) {
   return 'ws://127.0.0.1:' + port;
 }
 
-async function startServer(port, mediaUrl) {
-  const origin = 'http://127.0.0.1:' + port;
-  await mkdir(uploads);
-  server = spawn(process.execPath, ['--import', 'tsx/esm', 'src/index.ts'], {
+async function startServer(port, mediaUrl, federation, secondary = false) {
+  const origin = 'http://' + (secondary ? 'localhost' : '127.0.0.1') + ':' + port;
+  const instanceUploads = secondary ? path.join(scratch, 'peer-uploads') : uploads;
+  await mkdir(instanceUploads);
+  const server = spawn(process.execPath, ['--import', 'tsx/esm', 'src/index.ts'], {
     cwd: serverDir,
     windowsHide: true,
     stdio: 'ignore',
@@ -89,20 +94,23 @@ async function startServer(port, mediaUrl) {
       DISABLE_RATE_LIMITS: '1',
       PORT: String(port),
       HOST: '127.0.0.1',
-      DB_PATH: databasePath,
-      UPLOAD_DIR: uploads,
+      TRUSTED_PROXY_HOPS: '0',
+      DB_PATH: secondary ? path.join(scratch, 'peer.db') : databasePath,
+      UPLOAD_DIR: instanceUploads,
       BACKUP_DISABLED: '1',
       PUBLIC_ORIGIN: origin,
       DIRECTORY_ENDPOINT: '',
       TELEMETRY_ENDPOINT: origin,
       BACKSPACE_UPDATE_CHECK: '0',
-      DISABLE_FEDERATION_WORKERS: '1',
+      FEDERATION_ALLOW_PRIVATE_PEERS: federation ? 'true' : 'false',
+      DISABLE_FEDERATION_WORKERS: federation ? '0' : '1',
       JWT_SECRET: randomBytes(32).toString('hex'),
       LIVEKIT_URL: mediaUrl ?? '',
       LIVEKIT_API_KEY: mediaUrl ? 'devkey' : '',
       LIVEKIT_API_SECRET: mediaUrl ? 'secret' : '',
     },
   });
+  servers.push(server);
   await once(server, 'spawn');
   await waitForHttp(server, origin + '/api/health', 'Backspace fixture');
   return origin;
@@ -145,12 +153,41 @@ function seedMessages(spaceId, channelId, userId) {
   }
 }
 
+function seedRelayIdentity(dbPath, user, homeOrigin) {
+  const require = createRequire(path.join(serverDir, 'package.json'));
+  const Database = require('better-sqlite3');
+  const database = new Database(dbPath);
+  try {
+    // The federation server normally expands bare homes to production HTTPS
+    // URLs. The loopback fixture uses ephemeral HTTP origins with ports.
+    database.prepare([
+      'INSERT INTO users (id, username, display_name, password_hash, status,',
+      'is_admin, home_instance, home_user_id, created_at)',
+      "VALUES (?, ?, ?, '!federation-replicated', 'offline', 0, ?, ?, ?)",
+    ].join(' ')).run(
+      'fixture-' + randomBytes(8).toString('hex'),
+      user.username + '@' + new URL(homeOrigin).hostname,
+      user.displayName,
+      homeOrigin,
+      user.id,
+      Date.now(),
+    );
+  } finally {
+    database.close();
+  }
+}
+
 try {
-  const [option, executable, ...extra] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const federation = args.includes('--federation');
+  if (federation) args.splice(args.indexOf('--federation'), 1);
+  const [option, executable, ...extra] = args;
   assert.ok(!option || (option === '--livekit' && executable && !extra.length),
-    'usage: node rust/app/scripts/server-smoke.mjs [--livekit <livekit-server.exe>]');
+    'usage: node rust/app/scripts/server-smoke.mjs [--livekit <livekit-server.exe>] [--federation]');
   const mediaUrl = executable ? await startLiveKit(executable) : null;
-  const origin = await startServer(await reservePort(), mediaUrl);
+  const browserBinary = process.env.BACKSPACE_NATIVE_TEST_BROWSER;
+  assert.ok(!browserBinary || mediaUrl, 'the browser peer requires --livekit');
+  const origin = await startServer(await reservePort(), mediaUrl, federation);
   const username = 'native_smoke_' + randomBytes(5).toString('hex');
   const password = 'NativeSmoke_' + randomBytes(12).toString('hex');
   const { token, user } = await request(origin, '/api/auth/register', {
@@ -183,6 +220,36 @@ try {
     method: 'POST', token: peer.token, body: { inviteCode },
   });
   const mediaEnvironment = {};
+  if (federation) {
+    const remoteOrigin = await startServer(await reservePort(), mediaUrl, federation, true);
+    const remoteUsername = 'federation_peer_' + randomBytes(5).toString('hex');
+    const remotePassword = 'NativePeer_' + randomBytes(12).toString('hex');
+    const remote = await request(remoteOrigin, '/api/auth/register', {
+      method: 'POST', body: { username: remoteUsername, password: remotePassword },
+    });
+    // Use the separate main-server peer account for relay checks so the
+    // real registration of a federated account still starts with no row.
+    seedRelayIdentity(databasePath, remote.user, remoteOrigin);
+    seedRelayIdentity(path.join(scratch, 'peer.db'), peer.user, origin);
+    const remoteSpace = await request(remoteOrigin, '/api/spaces', {
+      method: 'POST', token: remote.token, body: { name: 'Пространство связанного сервера' },
+    });
+    const remoteDetails = await request(remoteOrigin, '/api/spaces/' + remoteSpace.id, { token: remote.token });
+    const remoteChat = remoteDetails.channels.find(channel => channel.name === 'general' && channel.type === 'text');
+    assert.ok(remoteChat, 'peer has a general text channel');
+    const remoteInvite = await request(remoteOrigin, '/api/spaces/' + remoteSpace.id + '/invite', {
+      method: 'POST', token: remote.token,
+    });
+    Object.assign(mediaEnvironment, {
+      BACKSPACE_NATIVE_TEST_REMOTE_ORIGIN: remoteOrigin,
+      BACKSPACE_NATIVE_TEST_REMOTE_USERNAME: remoteUsername,
+      BACKSPACE_NATIVE_TEST_REMOTE_PASSWORD: remotePassword,
+      BACKSPACE_NATIVE_TEST_REMOTE_SPACE: remoteSpace.id,
+      BACKSPACE_NATIVE_TEST_REMOTE_CHANNEL: remoteChat.id,
+      BACKSPACE_NATIVE_TEST_REMOTE_INVITE: remoteInvite.inviteCode,
+      BACKSPACE_NATIVE_TEST_REMOTE_AUDIO: mediaUrl ? '1' : '0',
+    });
+  }
   if (mediaUrl) {
     await copyFile(path.join(root, 'rust/app/assets/logo-mark.png'), path.join(uploads, 'fixture-avatar.png'));
     await request(origin, '/api/users/@me', {
@@ -190,7 +257,7 @@ try {
     });
     // Each WebRTC scenario gets its own room, so transport teardown from the
     // previous scenario cannot disconnect the next participant with that identity.
-    for (const kind of ['AUDIO', 'CAMERA', 'MICROPHONE', 'SCREEN']) {
+    for (const kind of ['AUDIO', 'CAMERA', 'MICROPHONE', 'SCREEN', 'SCREEN_CONTROLS']) {
       const channel = await request(origin, '/api/spaces/' + spaceId + '/channels', {
         method: 'POST', token, body: { type: 'voice', name: 'native-test-' + kind.toLowerCase() },
       });
@@ -208,10 +275,26 @@ try {
         mediaEnvironment['BACKSPACE_NATIVE_TEST_' + kind + '_CHANNEL'] = channel.id;
       }
     }
+    if (browserBinary) {
+      const mixed = await request(origin, '/api/spaces/' + spaceId + '/channels', {
+        method: 'POST', token, body: { type: 'voice', name: 'native-test-browser-peer' },
+      });
+      const [nativeGrant, browserGrant] = await Promise.all([token, peer.token].map(token =>
+        request(origin, '/api/livekit/token', {
+          method: 'POST', token, body: { channelId: mixed.id },
+        }),
+      ));
+      const sdk = path.join(serverDir, '../web/node_modules/livekit-client/dist/livekit-client.umd.js');
+      browser = await startBrowserPeer(browserBinary, sdk, scratch, browserGrant);
+      mediaEnvironment.BACKSPACE_NATIVE_TEST_BROWSER_ROOM = nativeGrant.url;
+      mediaEnvironment.BACKSPACE_NATIVE_TEST_BROWSER_TOKEN = nativeGrant.token;
+    }
   }
   const cargo = spawn('cargo', [
-    'test', '--locked', 'isolated_server_native_',
+    'test', '--locked', process.env.BACKSPACE_NATIVE_TEST_FILTER || 'isolated_server_native_',
     '--', '--ignored', '--nocapture', '--test-threads=1',
+    ...(federation ? [] : ['--skip', 'federation::']),
+    ...(browser ? [] : ['--skip', 'media_smoke::isolated_server_native_browser_audio_round_trip']),
     ...(mediaUrl ? [] : ['--skip', 'dm_call_smoke::', '--skip', 'media_smoke::', '--skip', 'screen_smoke::', '--skip', 'voice_smoke::']),
   ], {
     cwd: path.join(root, 'rust/app'),
@@ -237,8 +320,13 @@ try {
   const [code] = await once(cargo, 'exit');
   if (code !== 0 && livekitLog.length) console.error(livekitLog.join('\n'));
   assert.equal(code, 0, 'native server integration test must pass');
+  if (browser) {
+    await browser.verify();
+    console.log('Chromium and Rust received each other’s synthetic audio over LiveKit.');
+  }
 } finally {
-  for (const child of [server, livekit]) {
+  await browser?.close();
+  for (const child of [...servers, livekit]) {
     if (child?.pid && child.exitCode === null && child.signalCode === null) {
       const exited = once(child, 'exit');
       child.kill();

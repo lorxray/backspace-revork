@@ -56,7 +56,7 @@ impl Capabilities {
     }
 
     fn role_allowed(&self, details: &SpaceDetails, role: &Role, add: bool) -> bool {
-        role.id != details.id
+        role.id != crate::federation::wire_id(&details.id)
             && self.allowed(MANAGE_ROLES)
             && (self.superior || role.position < self.top)
             && (!add
@@ -116,7 +116,7 @@ pub(crate) struct Update {
 }
 
 pub(crate) fn available(app: &App, member: &Member) -> bool {
-    let (Some(details), Some(session)) = (&app.space_details, &app.session) else {
+    let (Some(details), Some(session)) = (&app.space_details, app.space_session()) else {
         return false;
     };
     !app.loading_space_details && Capabilities::for_member(details, &session.user, member).is_some()
@@ -146,7 +146,7 @@ impl App {
 
     fn submit_moderation(&mut self) {
         let (Some(session), Some(details), Some(target), Some(action)) = (
-            self.session.clone(),
+            self.space_session().cloned(),
             self.space_details.as_ref(),
             self.moderation.target.clone(),
             self.moderation.action.clone(),
@@ -249,8 +249,9 @@ impl Api {
 }
 
 pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
-    let state = &mut app.moderation;
-    let Some(target) = &state.target else { return };
+    let Some(target) = &app.moderation.target else {
+        return;
+    };
     let details = app
         .space_details
         .as_ref()
@@ -264,10 +265,11 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
     let capability =
         details
             .zip(member)
-            .zip(app.session.as_ref())
+            .zip(app.space_session())
             .and_then(|((details, member), session)| {
                 Capabilities::for_member(details, &session.user, member)
             });
+    let state = &mut app.moderation;
     let mut submit = false;
     let dialog = egui::Modal::new(egui::Id::new("moderation"))
         .frame(ui_style::modal_frame(ctx))

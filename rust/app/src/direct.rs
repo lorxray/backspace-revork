@@ -1,8 +1,10 @@
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::json;
+use url::Url;
 
 use crate::api::{Api, ApiError, ChatMessage, HISTORY_LIMIT, Session, User, read_json};
+use crate::federation::{person_identity, scoped_id, scoped_parts};
 use crate::{App, ChatKind, Update as AppUpdate};
 
 #[derive(Clone, Debug, Deserialize)]
@@ -13,32 +15,20 @@ pub(crate) struct DirectChannel {
     pub(crate) owner_id: Option<String>,
     pub(crate) members: Vec<User>,
     pub(crate) created_at: i64,
-    #[cfg(test)]
     pub(crate) federated_id: Option<String>,
     /// Both a compact REST preview and the full WebSocket message decode here.
     pub(crate) last_message: Option<DirectMessage>,
 }
 
 impl DirectChannel {
-    pub(crate) fn is_local_to(&self, session: &Session) -> bool {
-        fn authority(address: &str) -> &str {
-            let address = address.trim();
-            address
-                .split_once("://")
-                .map_or(address, |(_, value)| value)
-                .trim_end_matches('/')
+    pub(crate) fn scoped(mut self, origin: Option<&Url>) -> Self {
+        if let Some(origin) = origin {
+            self.id = scoped_id(origin, &self.id);
+            if let Some(message) = &mut self.last_message {
+                message.dm_channel_id = scoped_id(origin, &message.dm_channel_id);
+            }
         }
-        let connected = authority(session.origin.as_str());
-        let home = session.user.home_instance.as_deref().map(authority);
-        self.members.iter().all(|member| {
-            member.id == session.user.id
-                || member.home_instance.as_deref().is_none_or(|address| {
-                    let address = authority(address);
-                    address.is_empty()
-                        || address.eq_ignore_ascii_case(connected)
-                        || home.is_some_and(|home| address.eq_ignore_ascii_case(home))
-                })
-        })
+        self
     }
 
     pub(crate) fn recency(&self) -> i64 {
@@ -80,6 +70,8 @@ pub(crate) struct DirectMessage {
     reactions: Vec<crate::message_actions::Reaction>,
     #[serde(default)]
     attachments: Vec<crate::api::Attachment>,
+    #[serde(default)]
+    embeds: Vec<crate::chat_embeds::Embed>,
     content: Option<String>,
     #[serde(default, rename = "type")]
     kind: crate::message_actions::MessageKind,
@@ -121,6 +113,7 @@ impl From<DirectMessage> for ChatMessage {
             reply_to: message.reply_to,
             reactions: message.reactions,
             attachments: message.attachments,
+            embeds: message.embeds,
             mention_everyone: false,
             mention_role_ids: Vec::new(),
         }
@@ -154,6 +147,40 @@ pub(crate) enum DirectEvent {
     },
 }
 
+impl DirectEvent {
+    pub(crate) fn scoped(self, origin: Option<&Url>) -> Self {
+        let Some(origin) = origin else {
+            return self;
+        };
+        match self {
+            Self::ChannelCreated { dm_channel } => Self::ChannelCreated {
+                dm_channel: dm_channel.scoped(Some(origin)),
+            },
+            Self::ChannelClosed { dm_channel_id } => Self::ChannelClosed {
+                dm_channel_id: scoped_id(origin, &dm_channel_id),
+            },
+            Self::ChannelChanged { dm_channel_id } => Self::ChannelChanged {
+                dm_channel_id: scoped_id(origin, &dm_channel_id),
+            },
+            Self::MessageCreated { mut message } => {
+                message.dm_channel_id = scoped_id(origin, &message.dm_channel_id);
+                Self::MessageCreated { message }
+            }
+            Self::MessageUpdated { mut message } => {
+                message.dm_channel_id = scoped_id(origin, &message.dm_channel_id);
+                Self::MessageUpdated { message }
+            }
+            Self::MessageDeleted {
+                dm_channel_id,
+                message_id,
+            } => Self::MessageDeleted {
+                dm_channel_id: scoped_id(origin, &dm_channel_id),
+                message_id,
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Directory {
     pub(crate) groups: crate::group_dm::State,
@@ -172,6 +199,29 @@ pub(crate) struct Directory {
 }
 
 impl Directory {
+    pub(crate) fn remove_origin(&mut self, origin: &Url) {
+        self.channels.retain(|channel| {
+            !scoped_parts(&channel.id).is_some_and(|(source, _)| source == origin.as_str())
+        });
+    }
+
+    pub(crate) fn visible(&self, channel: &DirectChannel, selected: Option<&str>) -> bool {
+        let Some(federated) = channel.federated_id.as_ref() else {
+            return true;
+        };
+        self.channels
+            .iter()
+            .filter(|other| other.federated_id.as_ref() == Some(federated))
+            .min_by_key(|other| {
+                (
+                    selected != Some(other.id.as_str()),
+                    scoped_parts(&other.id).is_some(),
+                    &other.id,
+                )
+            })
+            .is_none_or(|other| other.id == channel.id)
+    }
+
     pub(crate) fn has_loaded(&self) -> bool {
         self.loaded
     }
@@ -217,7 +267,7 @@ impl Directory {
 }
 
 pub(crate) enum Update {
-    Channels(Result<Vec<DirectChannel>, ApiError>),
+    Channels(Vec<ChannelBatch>),
     Search {
         revision: u64,
         result: Result<Vec<User>, ApiError>,
@@ -226,6 +276,12 @@ pub(crate) enum Update {
         selection: u64,
         result: Result<Box<DirectChannel>, ApiError>,
     },
+}
+
+pub(crate) struct ChannelBatch {
+    origin: Option<Url>,
+    viewer: String,
+    result: Result<Vec<DirectChannel>, ApiError>,
 }
 
 impl App {
@@ -240,24 +296,46 @@ impl App {
     }
 
     pub(crate) fn load_direct_channels(&mut self) {
-        let Some(session) = self.session.clone() else {
+        if self.session.is_none() {
             return;
-        };
+        }
         if self.direct.loading {
             self.direct.refresh_again = true;
             return;
         }
         self.direct.loading = true;
+        let sessions: Vec<_> = self
+            .connected_origins()
+            .enumerate()
+            .filter_map(|(index, origin)| {
+                self.session_for_origin(origin)
+                    .cloned()
+                    .map(|session| (index > 0, session))
+            })
+            .collect();
         let api = self.api.clone();
         self.launch(async move {
-            AppUpdate::Direct(Update::Channels(api.direct_channels(&session).await))
+            let results =
+                futures_util::future::join_all(sessions.into_iter().map(|(remote, session)| {
+                    let api = api.clone();
+                    async move {
+                        let result = api.direct_channels(&session).await;
+                        ChannelBatch {
+                            origin: remote.then_some(session.origin),
+                            viewer: session.user.id,
+                            result,
+                        }
+                    }
+                }))
+                .await;
+            AppUpdate::Direct(Update::Channels(results))
         });
     }
 
     pub(crate) fn search_direct(&mut self) {
-        let Some(session) = self.session.clone() else {
+        if self.session.is_none() {
             return;
-        };
+        }
         let query = self.direct.query.trim().to_owned();
         if query.is_empty() || self.direct.searching {
             return;
@@ -265,30 +343,108 @@ impl App {
         self.direct.query_changed();
         self.direct.searching = true;
         let revision = self.direct.search_revision;
+        let sessions: Vec<_> = self
+            .connected_origins()
+            .filter_map(|origin| self.session_for_origin(origin).cloned())
+            .collect();
         let api = self.api.clone();
         self.launch(async move {
-            AppUpdate::Direct(Update::Search {
-                revision,
-                result: api.search_direct_users(&session, &query).await,
-            })
+            let results = futures_util::future::join_all(sessions.into_iter().map(|session| {
+                let api = api.clone();
+                let query = query.clone();
+                async move {
+                    api.search_direct_users(&session, &query)
+                        .await
+                        .map(|users| {
+                            users
+                                .into_iter()
+                                .filter(|user| user.id != session.user.id)
+                                .map(|mut user| {
+                                    user.delivered_by = Some(session.origin.clone());
+                                    user
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                }
+            }))
+            .await;
+            let mut merged = std::collections::BTreeMap::new();
+            let mut last_error = None;
+            let mut any_success = false;
+            for result in results {
+                match result {
+                    Ok(users) => {
+                        any_success = true;
+                        for user in users {
+                            let Some(origin) = user.delivered_by.as_ref() else {
+                                continue;
+                            };
+                            let identity = person_identity(&user, origin);
+                            merged
+                                .entry(identity)
+                                .and_modify(|previous| {
+                                    if user.home_instance.is_none() && user.delivered_by.is_some() {
+                                        *previous = user.clone();
+                                    }
+                                })
+                                .or_insert(user);
+                        }
+                    }
+                    Err(error) => last_error = Some(error),
+                }
+            }
+            let result = if !any_success && let Some(error) = last_error {
+                Err(error)
+            } else {
+                Ok(merged.into_values().collect())
+            };
+            AppUpdate::Direct(Update::Search { revision, result })
         });
     }
 
     pub(crate) fn open_direct_chat(&mut self, user_id: String) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.social_session().cloned() else {
             return;
         };
+        self.request_open_direct(session, json!({ "userId": user_id }));
+    }
+
+    pub(crate) fn open_direct_person(&mut self, user: User, delivered_by: Url) {
+        let Some(session) = self
+            .social_session()
+            .or_else(|| self.session_for_origin(&delivered_by))
+            .cloned()
+        else {
+            return;
+        };
+        let body = if session.origin == delivered_by {
+            json!({ "userId": user.id })
+        } else {
+            let (home, id) = person_identity(&user, &delivered_by);
+            json!({ "homeUserId": id, "homeInstance": home })
+        };
+        self.request_open_direct(session, body);
+    }
+
+    fn request_open_direct(&mut self, session: Session, body: serde_json::Value) {
         if self.direct.opening || self.chat_kind != ChatKind::Direct {
             return;
         }
         self.direct.opening = true;
         self.direct.error = None;
         let selection = self.channel_selection;
+        let remote = self
+            .session
+            .as_ref()
+            .is_some_and(|primary| primary.origin != session.origin);
         let api = self.api.clone();
         self.launch(async move {
             AppUpdate::Direct(Update::Open {
                 selection,
-                result: api.open_direct(&session, &user_id).await.map(Box::new),
+                result: api
+                    .open_direct_request(&session, body)
+                    .await
+                    .map(|channel| Box::new(channel.scoped(remote.then_some(&session.origin)))),
             })
         });
     }
@@ -300,26 +456,51 @@ impl App {
 
     pub(crate) fn apply_direct_update(&mut self, update: Update) {
         match update {
-            Update::Channels(result) => {
+            Update::Channels(results) => {
                 self.direct.loading = false;
                 if std::mem::take(&mut self.direct.refresh_again) {
                     self.load_direct_channels();
                     return;
                 }
-                match result {
-                    Ok(channels) => {
-                        if self.chat_kind == ChatKind::Direct
-                            && let Some(id) = self.selected_channel.as_deref()
-                            && !channels.iter().any(|channel| channel.id == id)
-                        {
-                            self.switch_channel(None, ChatKind::Direct);
-                        }
-                        self.direct.channels = channels;
-                        self.direct.sort();
-                        self.direct.loaded = true;
+                for ChannelBatch {
+                    origin,
+                    viewer,
+                    result,
+                } in results
+                {
+                    let current = match &origin {
+                        Some(origin) => self.session_for_origin(origin),
+                        None => self.session.as_ref(),
+                    };
+                    if current.is_none_or(|session| session.user.id != viewer) {
+                        continue;
                     }
-                    Err(error) => self.direct.error = Some(error.to_string()),
+                    match result {
+                        Ok(channels) => {
+                            self.direct.channels.retain(|channel| {
+                                scoped_parts(&channel.id).map(|(source, _)| source)
+                                    != origin.as_ref().map(Url::as_str)
+                            });
+                            self.direct.channels.extend(
+                                channels
+                                    .into_iter()
+                                    .map(|channel| channel.scoped(origin.as_ref())),
+                            );
+                            self.direct.loaded = true;
+                        }
+                        Err(error) if origin.is_none() => {
+                            self.direct.error = Some(error.to_string())
+                        }
+                        Err(_) => {}
+                    }
                 }
+                if self.chat_kind == ChatKind::Direct
+                    && let Some(id) = self.selected_channel.as_deref()
+                    && !self.direct.channels.iter().any(|channel| channel.id == id)
+                {
+                    self.switch_channel(None, ChatKind::Direct);
+                }
+                self.direct.sort();
             }
             Update::Search { revision, result } if revision == self.direct.search_revision => {
                 self.direct.searching = false;
@@ -377,12 +558,24 @@ impl App {
                 }
             }
             DirectEvent::MessageCreated { message } => {
-                if matches!(message.kind, DirectMessageKind::User) {
-                    self.realtime_message_sound(
+                let visible = self
+                    .direct
+                    .channels
+                    .iter()
+                    .find(|channel| channel.id == message.dm_channel_id)
+                    .is_none_or(|channel| {
+                        self.direct
+                            .visible(channel, self.selected_channel.as_deref())
+                    });
+                if visible && matches!(message.kind, DirectMessageKind::User) {
+                    self.realtime_message_alert(
                         &message.id,
-                        &message.user_id,
-                        None,
-                        message.display_content(),
+                        crate::desktop::DesktopMessage {
+                            channel: &message.dm_channel_id,
+                            direct: true,
+                            author: &message.user_id,
+                            body: message.display_content(),
+                        },
                         false,
                         &[],
                     );
@@ -468,14 +661,24 @@ impl Api {
     }
 
     /// The selected user ID belongs to the active session's instance.
+    #[cfg(test)]
     pub(crate) async fn open_direct(
         &self,
         session: &Session,
         user_id: &str,
     ) -> Result<DirectChannel, ApiError> {
+        self.open_direct_request(session, json!({ "userId": user_id }))
+            .await
+    }
+
+    async fn open_direct_request(
+        &self,
+        session: &Session,
+        body: serde_json::Value,
+    ) -> Result<DirectChannel, ApiError> {
         read_json(
             self.authorized(session, Method::POST, ["api", "dm"])?
-                .json(&json!({ "userId": user_id })),
+                .json(&body),
         )
         .await
     }

@@ -176,7 +176,11 @@ fn rail_item(
 }
 
 fn space_icon(ui: &Ui, app: &App, space: &Space, rect: Rect, corner: u8) {
-    if let Some(texture) = space.icon.as_deref().and_then(|url| app.profile_image(url)) {
+    if let Some(texture) = space
+        .icon
+        .as_deref()
+        .and_then(|url| app.profile_image_at(&app.session_for_space(&space.id)?.origin, url))
+    {
         super::ui::paint_avatar_texture(ui, &texture, rect, corner);
     } else {
         let colors = super::ui::space_gradient(&space.id, space.avatar_color.as_deref());
@@ -261,14 +265,26 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
                     channel.category_id.as_deref() == Some(&category.id)
                 })
                 .collect();
-            if channels.is_empty() {
+            let manage_permissions = crate::space_permissions::available(app);
+            if channels.is_empty() && !manage_permissions {
                 continue;
             }
             let id = ui.make_persistent_id(("category", category.id.as_str()));
             let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
-            if category_header(ui, &category.name, open).clicked() {
+            let response = category_header(ui, &category.name, open);
+            if response.clicked() {
                 open = !open;
                 ui.data_mut(|data| data.insert_temp(id, open));
+            }
+            if manage_permissions {
+                response.context_menu(|ui| {
+                    if ui.button("Права категории…").clicked() {
+                        action = Some(ChannelAction::Permissions(
+                            crate::space_permissions::Entity::category(category),
+                        ));
+                        ui.close();
+                    }
+                });
             }
             if open {
                 for channel in channels {
@@ -299,6 +315,7 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
             }
         }
         Some(ChannelAction::Notification(change)) => app.change_notification(change),
+        Some(ChannelAction::Permissions(entity)) => app.open_overrides(entity),
         None if app.channels.is_empty() => {
             ui.label(RichText::new("Нет доступных каналов").color(SECONDARY));
         }
@@ -340,6 +357,7 @@ enum ChannelAction {
     Chat(String),
     Vibe(String, ChannelVibeAction),
     Notification(crate::notifications::Change),
+    Permissions(crate::space_permissions::Entity),
 }
 
 fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelAction> {
@@ -352,7 +370,7 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
     } else {
         !app.viewing_voice && app.selected_channel.as_deref() == Some(&channel.id)
     };
-    let enabled = !voice || (app.socket_ready && !app.voice_connecting);
+    let enabled = !voice || (app.socket_ready_for(&channel.id) && !app.voice_connecting);
     let (row, _) = ui.allocate_exact_size(
         vec2(
             ui.available_width(),
@@ -479,6 +497,13 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
             crate::notifications::Target::Channel(channel.id.clone()),
         )
         .map(ChannelAction::Notification);
+        if crate::space_permissions::available(app) && ui.button("Права канала…").clicked()
+        {
+            action = Some(ChannelAction::Permissions(
+                crate::space_permissions::Entity::channel(channel),
+            ));
+            ui.close();
+        }
     });
     if chat_button {
         let chat = ui.interact(chat_rect, id.with("chat"), Sense::click());
@@ -530,8 +555,7 @@ fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
             .as_ref()
             .and_then(|space| space.members.iter().find(|member| &member.user_id == id));
         let own = app
-            .session
-            .as_ref()
+            .session_for_space(channel)
             .map(|session| &session.user)
             .filter(|user| &user.id == id);
         let peer = app
@@ -547,7 +571,7 @@ fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
             || user.map_or("Участник", display_name),
             |member| member.name(),
         );
-        let status = app.voice_roster.status(id);
+        let status = app.voice_roster.status_for(channel, id);
         let avatar_size = if app.preferences.compact { 20.0 } else { 24.0 };
         let (row, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), avatar_size + 6.0),
@@ -1099,9 +1123,17 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
     }
     let mut open = None;
     for user in &app.direct.results {
-        let name = format!("{} · @{}", display_name(user), user.username);
+        let host = user
+            .delivered_by
+            .as_ref()
+            .and_then(|origin| origin.host_str());
+        let name = if let Some(host) = host {
+            format!("{} · @{} · {}", display_name(user), user.username, host)
+        } else {
+            format!("{} · @{}", display_name(user), user.username)
+        };
         let response = ui
-            .push_id((&user.id, "direct-user"), |ui| {
+            .push_id((&user.id, &user.delivered_by, "direct-user"), |ui| {
                 profile_row(
                     ui,
                     app,
@@ -1114,11 +1146,15 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
             })
             .inner;
         if response.clicked() {
-            open = Some(user.id.clone());
+            open = Some(user.clone());
         }
     }
     if let Some(user) = open {
-        app.open_direct_chat(user);
+        if let Some(origin) = user.delivered_by.clone() {
+            app.open_direct_person(user, origin);
+        } else {
+            app.open_direct_chat(user.id);
+        }
     }
     if app.direct.opening {
         ui.label(RichText::new("Открываем диалог…").color(SECONDARY));
@@ -1157,25 +1193,33 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
     if !app.direct.loading && app.direct.channels.is_empty() {
         ui.label(RichText::new("Нет диалогов").color(SECONDARY));
     }
-    let Some(session) = &app.session else {
-        return;
-    };
     let mut selected = None;
     let mut manage = None;
     let mut close = None;
     for dialog in &app.direct.channels {
+        if !app.direct.visible(dialog, app.selected_channel.as_deref()) {
+            continue;
+        }
+        let Some(session) = app.session_for_space(&dialog.id) else {
+            continue;
+        };
         let name = dialog.title(&session.user.id);
         let partner = dialog
             .members
             .iter()
-            .find(|user| user.id != session.user.id);
+            .find(|user| user.id != session.user.id)
+            .cloned()
+            .map(|mut user| {
+                user.delivered_by = Some(session.origin.clone());
+                user
+            });
         let active = app.selected_channel.as_deref() == Some(&dialog.id);
         let response = ui
             .push_id((&dialog.id, "direct-dialog"), |ui| {
                 profile_row(
                     ui,
                     app,
-                    partner,
+                    partner.as_ref(),
                     &name,
                     (dialog.last_message.as_ref(), app.unread_count(&dialog.id)),
                     active,
@@ -1469,18 +1513,47 @@ fn screen_button(ui: &mut Ui, app: &mut App) {
         SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
         SharePhase::Selecting => ("Отменить выбор", true),
         SharePhase::Starting => ("Отменить демонстрацию", true),
-        SharePhase::Active => ("Остановить демонстрацию", true),
+        SharePhase::Active => ("Управление демонстрацией", true),
         SharePhase::Stopping => ("Демонстрация завершается…", false),
     };
-    if control_button(
+    let response = control_button(
         ui,
         text,
         Control::Screen,
         enabled,
         Some(app.share_phase == SharePhase::Active),
-    )
-    .clicked()
-    {
+    );
+    if let Some(active) = app.share_active {
+        egui::Popup::menu(&response).show(|ui| {
+            if ui
+                .add_enabled(!app.share_pending, Button::new("Сменить источник"))
+                .clicked()
+            {
+                app.open_share_menu();
+                ui.close();
+            }
+            let mut audio = active.audio;
+            if ui
+                .add_enabled(
+                    !app.share_pending && active.monitor && (audio || app.can_share_screen(true)),
+                    egui::Checkbox::new(&mut audio, "Системный звук"),
+                )
+                .changed()
+            {
+                app.set_screen_audio(audio);
+            }
+            if app.share_pending {
+                ui.label("Применяем настройки…");
+            }
+            if let Some(error) = &app.share_status {
+                ui.label(RichText::new(error).color(DANGER));
+            }
+            if ui.button("Остановить демонстрацию").clicked() {
+                app.stop_screen_share();
+                ui.close();
+            }
+        });
+    } else if response.clicked() {
         if app.share_phase == SharePhase::Idle {
             app.open_share_menu()
         } else {

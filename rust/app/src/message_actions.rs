@@ -113,6 +113,7 @@ pub(crate) struct State {
     dialog: Option<Dialog>,
     mutating: bool,
     pending_reactions: Vec<ReactionChange>,
+    pending_embeds: HashMap<String, Vec<crate::chat_embeds::Embed>>,
 }
 
 impl State {
@@ -120,6 +121,14 @@ impl State {
         self.focus_composer = false;
         self.dialog = None;
         self.pending_reactions.clear();
+        self.pending_embeds.clear();
+    }
+
+    pub(crate) fn take_pending_embeds(
+        &mut self,
+        id: &str,
+    ) -> Option<Vec<crate::chat_embeds::Embed>> {
+        self.pending_embeds.remove(id)
     }
 
     pub(crate) fn reply_to(&self, kind: ChatKind, channel: &str) -> Option<&str> {
@@ -141,6 +150,7 @@ enum Action {
     Edit,
     Delete,
     React { emoji: String, remove: bool },
+    ChooseReaction,
 }
 
 pub(crate) struct RowAction {
@@ -198,6 +208,30 @@ impl App {
         for change in std::mem::take(&mut self.message_actions.pending_reactions) {
             self.apply_message_reaction(change);
         }
+        for message in &mut self.messages {
+            if let Some(embeds) = self.message_actions.take_pending_embeds(&message.id) {
+                message.embeds = embeds;
+            }
+        }
+    }
+
+    pub(crate) fn apply_chat_embeds(
+        &mut self,
+        kind: ChatKind,
+        channel: &str,
+        id: String,
+        embeds: Vec<crate::chat_embeds::Embed>,
+    ) {
+        if self.chat_kind != kind || self.selected_channel.as_deref() != Some(channel) {
+            return;
+        }
+        if let Some(message) = self.messages.iter_mut().find(|row| row.id == id) {
+            message.embeds = embeds;
+        } else if !self.deleted_messages.contains(&id)
+            && self.message_actions.pending_embeds.len() < 128
+        {
+            self.message_actions.pending_embeds.insert(id, embeds);
+        }
     }
 
     pub(crate) fn apply_row_action(&mut self, selected: RowAction) {
@@ -227,8 +261,13 @@ impl App {
             Action::Delete if access.delete => {
                 self.start_message_dialog(message.id.clone(), Mutation::Delete)
             }
-            Action::React { emoji, remove } if self.socket_ready && (access.react || remove) => {
-                if self.chat_commands.as_ref().is_none_or(|sender| {
+            Action::ChooseReaction if access.react && self.chat_socket_ready() => {
+                self.choose_message_reaction(selected.id);
+            }
+            Action::React { emoji, remove }
+                if self.chat_socket_ready() && (access.react || remove) =>
+            {
+                if self.chat_socket().is_none_or(|sender| {
                     sender
                         .try_send(socket::ChatCommand::Reaction {
                             message_id: selected.id,
@@ -262,14 +301,32 @@ impl App {
         });
     }
 
+    pub(crate) fn react_from_picker(&mut self, id: String, emoji: String) {
+        let (Some(message), Some(session)) = (
+            self.messages.iter().find(|row| row.id == id),
+            self.chat_session(),
+        ) else {
+            return;
+        };
+        let remove = message
+            .reactions
+            .iter()
+            .any(|reaction| reaction.emoji == emoji && reaction.user_id == session.user.id);
+        self.apply_row_action(RowAction {
+            id,
+            action: Action::React { emoji, remove },
+        });
+    }
+
     fn confirm_message_dialog(&mut self) {
+        let session = self.chat_session().cloned();
         let Some(dialog) = &mut self.message_actions.dialog else {
             return;
         };
         if self.message_actions.mutating {
             return;
         }
-        let Some(session) = self.session.clone() else {
+        let Some(session) = session else {
             return;
         };
         let mutation = match &dialog.mutation {
@@ -326,6 +383,12 @@ impl App {
                 if let Some(current) = self.messages.iter_mut().find(|row| row.id == message.id)
                     && current.edited_at <= message.edited_at
                 {
+                    if current.content != message.content
+                        || current.edited_at != message.edited_at
+                        || !message.embeds.is_empty()
+                    {
+                        current.embeds = message.embeds;
+                    }
                     current.content = message.content;
                     current.edited_at = message.edited_at;
                     current.mention_everyone = message.mention_everyone;
@@ -356,8 +419,7 @@ struct Access {
 impl Access {
     fn new(app: &App, message: &ChatMessage) -> Self {
         let own = app
-            .session
-            .as_ref()
+            .chat_session()
             .is_some_and(|session| session.user.id == message.user_id);
         let direct = app.chat_kind == ChatKind::Direct;
         let permissions = app
@@ -370,8 +432,7 @@ impl Access {
         let can_manage = !direct
             && (permissions.is_some_and(|bits| bits & (1 | (1 << 11)) != 0)
                 || app.space_details.as_ref().is_some_and(|details| {
-                    app.session
-                        .as_ref()
+                    app.space_session()
                         .is_some_and(|session| session.user.id == details.owner_id)
                 }));
         let user_message = message.kind == MessageKind::User;
@@ -379,7 +440,7 @@ impl Access {
             reply: user_message && (direct || allowed(10)),
             edit: user_message && own,
             delete: (user_message && own) || can_manage,
-            react: user_message && app.socket_ready && (direct || allowed(14)),
+            react: user_message && app.chat_socket_ready() && (direct || allowed(14)),
         }
     }
 }
@@ -455,7 +516,7 @@ pub(crate) fn reactions(ui: &mut Ui, app: &App, message: &ChatMessage) -> Option
         return None;
     }
     let access = Access::new(app, message);
-    let viewer = app.session.as_ref().map(|session| session.user.id.as_str());
+    let viewer = app.chat_session().map(|session| session.user.id.as_str());
     let mut groups = BTreeMap::<&str, (usize, bool)>::new();
     for reaction in &message.reactions {
         let group = groups.entry(&reaction.emoji).or_default();
@@ -465,7 +526,7 @@ pub(crate) fn reactions(ui: &mut Ui, app: &App, message: &ChatMessage) -> Option
     let mut action = None;
     ui.horizontal_wrapped(|ui| {
         for (emoji, (count, mine)) in groups {
-            let enabled = app.socket_ready && (access.react || mine);
+            let enabled = app.chat_socket_ready() && (access.react || mine);
             let sticker = crate::chat_media::sticker_url(emoji);
             let response = if let Some(url) = sticker {
                 let button = egui::Button::new("")
@@ -524,7 +585,7 @@ pub(crate) fn row_menu(
         if access.react {
             ui.horizontal(|ui| {
                 for emoji in QUICK_REACTIONS {
-                    let mine = app.session.as_ref().is_some_and(|session| {
+                    let mine = app.chat_session().is_some_and(|session| {
                         message
                             .reactions
                             .iter()
@@ -538,6 +599,9 @@ pub(crate) fn row_menu(
                     }
                 }
             });
+            if ui.button("Все эмодзи и стикеры…").clicked() {
+                action = Some(Action::ChooseReaction);
+            }
         }
         if access.reply && ui.button("Ответить").clicked() {
             action = Some(Action::Reply);

@@ -22,6 +22,7 @@ pub(crate) struct Selection {
     pub(crate) input: Option<String>,
     pub(crate) output: Option<String>,
     pub(crate) input_volume: u16,
+    pub(crate) processing: crate::microphone::Preferences,
 }
 
 impl Default for Selection {
@@ -30,6 +31,7 @@ impl Default for Selection {
             input: None,
             output: None,
             input_volume: 100,
+            processing: crate::microphone::Preferences::default(),
         }
     }
 }

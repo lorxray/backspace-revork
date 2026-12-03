@@ -1,6 +1,9 @@
-use std::{collections::HashMap, time::Instant};
+use std::{borrow::Cow, collections::HashMap, time::Instant};
 
 use serde::Deserialize;
+use url::Url;
+
+use crate::federation::{scoped_id, scoped_parts};
 
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -47,14 +50,33 @@ pub(crate) struct VoiceRoster {
 }
 
 impl VoiceRoster {
-    pub(crate) fn reset(&mut self, snapshot: Snapshot, spaces: Vec<SpaceChannels>) {
-        *self = Self {
-            channels: snapshot.voice_states,
-            statuses: snapshot.voice_user_states,
-            channel_spaces: HashMap::new(),
-            elapsed: observations(snapshot.voice_channel_elapsed_seconds),
-        };
-        for space in spaces {
+    pub(crate) fn remove_origin(&mut self, origin: Option<&Url>) {
+        let keep = |id: &str| !same_origin(id, origin);
+        self.channels.retain(|channel, _| keep(channel));
+        self.statuses.retain(|user, _| keep(user));
+        self.channel_spaces.retain(|channel, _| keep(channel));
+        self.elapsed.retain(|channel, _| keep(channel));
+    }
+
+    pub(crate) fn replace_origin(
+        &mut self,
+        origin: Option<&Url>,
+        snapshot: Snapshot,
+        spaces: Vec<SpaceChannels>,
+    ) {
+        self.remove_origin(origin);
+        let snapshot = snapshot.scoped(origin);
+        self.channels.extend(snapshot.voice_states);
+        self.statuses.extend(snapshot.voice_user_states);
+        self.elapsed
+            .extend(observations(snapshot.voice_channel_elapsed_seconds));
+        for mut space in spaces {
+            if let Some(origin) = origin {
+                space.id = scoped_id(origin, &space.id);
+                for channel in &mut space.channels {
+                    channel.id = scoped_id(origin, &channel.id);
+                }
+            }
             self.remember_space(&space.id, space.channels.iter().map(|channel| &channel.id));
         }
     }
@@ -83,8 +105,13 @@ impl VoiceRoster {
         self.elapsed
             .extend(observations(snapshot.voice_channel_elapsed_seconds));
         self.statuses.extend(snapshot.voice_user_states);
-        self.statuses
-            .retain(|user, _| self.channels.values().any(|users| users.contains(user)));
+        self.statuses.retain(|user, _| {
+            self.channels.iter().any(|(channel, users)| {
+                users
+                    .iter()
+                    .any(|occupant| status_key(channel, occupant) == user.as_str())
+            })
+        });
     }
 
     pub(crate) fn update(
@@ -113,8 +140,13 @@ impl VoiceRoster {
                         self.elapsed.remove(&channel);
                     }
                 }
-                if !self.channels.values().any(|users| users.contains(&user)) {
-                    self.statuses.remove(&user);
+                let key = status_key(&channel, &user);
+                if !self.channels.iter().any(|(other, users)| {
+                    scoped_parts(other).map(|(origin, _)| origin)
+                        == scoped_parts(&channel).map(|(origin, _)| origin)
+                        && users.contains(&user)
+                }) {
+                    self.statuses.remove(key.as_ref());
                 }
             }
         }
@@ -132,13 +164,56 @@ impl VoiceRoster {
         self.channel_spaces.get(channel).map(String::as_str)
     }
 
+    pub(crate) fn status_for(&self, channel: &str, user: &str) -> Status {
+        self.statuses
+            .get(status_key(channel, user).as_ref())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    #[cfg(test)]
     pub(crate) fn status(&self, user: &str) -> Status {
-        self.statuses.get(user).copied().unwrap_or_default()
+        self.status_for("", user)
     }
 
     pub(crate) fn elapsed_seconds(&self, channel: &str) -> Option<u64> {
         let &(seconds, since) = self.elapsed.get(channel)?;
         Some(seconds.saturating_add(since.elapsed().as_secs()))
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn scoped(self, origin: Option<&Url>) -> Self {
+        let Some(origin) = origin else { return self };
+        Self {
+            voice_states: self
+                .voice_states
+                .into_iter()
+                .map(|(id, users)| (scoped_id(origin, &id), users))
+                .collect(),
+            voice_user_states: self
+                .voice_user_states
+                .into_iter()
+                .map(|(id, status)| (scoped_id(origin, &id), status))
+                .collect(),
+            voice_channel_elapsed_seconds: self
+                .voice_channel_elapsed_seconds
+                .into_iter()
+                .map(|(id, seconds)| (scoped_id(origin, &id), seconds))
+                .collect(),
+        }
+    }
+}
+
+fn same_origin(id: &str, origin: Option<&Url>) -> bool {
+    scoped_parts(id).map(|(source, _)| source) == origin.map(Url::as_str)
+}
+
+fn status_key<'a>(channel: &str, user: &'a str) -> Cow<'a, str> {
+    if let Some((origin, _)) = scoped_parts(channel) {
+        Cow::Owned(format!("{origin}\u{1f}{user}"))
+    } else {
+        Cow::Borrowed(user)
     }
 }
 

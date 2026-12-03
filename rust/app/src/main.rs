@@ -12,7 +12,7 @@ use livekit::prelude::{ConnectionState, Room};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tokio::{
     runtime::Runtime,
-    sync::{mpsc, oneshot, watch},
+    sync::{mpsc, watch},
     task::JoinHandle,
 };
 use zeroize::Zeroizing;
@@ -28,7 +28,9 @@ mod audio_devices;
 mod camera_capture;
 mod camera_share;
 mod camera_ui;
+mod chat_embeds;
 mod chat_media;
+mod chat_mentions;
 mod chat_search;
 mod chat_text;
 mod desktop;
@@ -36,11 +38,13 @@ mod direct;
 mod dm_call;
 #[cfg(test)]
 mod dm_call_smoke;
+mod federation;
 mod gifs;
 mod group_dm;
 #[cfg(test)]
 mod media_smoke;
 mod message_actions;
+mod microphone;
 mod moderation;
 mod notifications;
 mod profile;
@@ -55,6 +59,7 @@ mod social;
 mod socket;
 mod sounds;
 mod space_actions;
+mod space_permissions;
 mod typing;
 mod ui;
 mod ui_assets;
@@ -94,7 +99,9 @@ pub(crate) enum ChatKind {
 }
 
 enum Update {
+    Federation(federation::Update),
     Moderation(moderation::Update),
+    PermissionEditor(space_permissions::Updated),
     NotificationList {
         revision: u64,
         result: Result<notifications::List, ApiError>,
@@ -106,6 +113,7 @@ enum Update {
     GroupDm(group_dm::Update),
     Attachment(attachments::Event),
     ChatStickers(Result<Vec<chat_media::PersonalSticker>, ApiError>),
+    StickerMutation(chat_media::StickerUpdate),
     Login(Result<Session, ApiError>),
     ProfileSaved(Result<User, ApiError>),
     SearchChat {
@@ -177,7 +185,7 @@ enum Update {
 
 enum ShareEvent {
     Selected(Result<Option<screen_capture::ScreenSelection>, String>),
-    Active,
+    State(screen_share::Event),
     Finished(Result<(), String>),
 }
 
@@ -228,6 +236,7 @@ struct Envelope {
 }
 
 pub(crate) struct App {
+    federation: federation::State,
     notifications: notifications::State,
     attachments: attachments::Drafts,
     profile: profile::Profile,
@@ -256,6 +265,7 @@ pub(crate) struct App {
     requested_reads: HashMap<String, String>,
     typing: typing::Typing,
     pub(crate) dm_call: dm_call::State,
+    dm_relay: Option<dm_call::Relay>,
     dm_call_deadline: Option<std::time::Instant>,
     voice_task: Option<JoinHandle<()>>,
     voice_control: Option<watch::Sender<Option<voice_control::Preferences>>>,
@@ -306,6 +316,7 @@ pub(crate) struct App {
     chat_media: chat_media::State,
     chat_search_revision: u64,
     pub(crate) space_action: Option<space_actions::Dialog>,
+    space_permissions: space_permissions::State,
     pub(crate) moderation: moderation::State,
     pub(crate) loading_channels: bool,
     pub(crate) loading_messages: bool,
@@ -332,9 +343,12 @@ pub(crate) struct App {
     pub(crate) share_config: screen_share::Config,
     pub(crate) share_system_audio: bool,
     pub(crate) share_status: Option<String>,
+    pub(crate) share_active: Option<screen_share::Active>,
+    pub(crate) share_pending: bool,
     pick_window: bool,
     picker_task: Option<JoinHandle<()>>,
-    share_stop: Option<oneshot::Sender<()>>,
+    share_stop: Option<watch::Sender<bool>>,
+    share_commands: Option<mpsc::Sender<screen_share::Command>>,
     share_revision: u64,
 }
 
@@ -375,6 +389,7 @@ impl App {
             requested_reads: HashMap::new(),
             typing: typing::Typing::default(),
             dm_call: dm_call::State::Idle,
+            dm_relay: None,
             dm_call_deadline: None,
             voice_task: None,
             voice_control: None,
@@ -389,6 +404,7 @@ impl App {
             audio_devices: audio_devices::AudioDevices::default(),
             audio_loading: false,
             audio_error: None,
+            federation: federation::State::default(),
             space_muted: false,
             space_deafened: false,
             permission_muted: false,
@@ -426,6 +442,7 @@ impl App {
             chat_media: chat_media::State::default(),
             chat_search_revision: 0,
             space_action: None,
+            space_permissions: space_permissions::State::default(),
             moderation: moderation::State::default(),
             loading_channels: false,
             loading_messages: false,
@@ -452,9 +469,12 @@ impl App {
             share_config: screen_share::Config::default(),
             share_system_audio: false,
             share_status: None,
+            share_active: None,
+            share_pending: false,
             pick_window: false,
             picker_task: None,
             share_stop: None,
+            share_commands: None,
             share_revision: 0,
         };
         app.restore_saved_session();
@@ -523,6 +543,7 @@ impl App {
         if result.is_err() {
             self.settings_error = Some("Не удалось обновить сохранённый вход.".into());
         }
+        self.save_federation();
     }
 
     fn launch(&self, future: impl Future<Output = Update> + Send + 'static) {
@@ -570,7 +591,9 @@ impl App {
     }
 
     pub(crate) fn logout(&mut self) {
-        let failed = self.profile.forget_session().is_err();
+        let session = self.profile.forget_session();
+        let federation = self.profile.forget_federation();
+        let failed = session.is_err() || federation.is_err();
         self.clear_active_session();
         if failed {
             self.status = Some("Не удалось удалить сохранённый вход Windows.".into());
@@ -578,14 +601,17 @@ impl App {
     }
 
     fn clear_active_session(&mut self) {
+        self.dismiss_desktop_notifications();
         self.attachments = attachments::Drafts::default();
         self.leave_voice();
+        self.federation = federation::State::default();
         self.dm_commands = None;
         self.chat_commands = None;
         self.unread_counts.clear();
         self.requested_reads.clear();
         self.typing = typing::Typing::default();
         self.dm_call = dm_call::State::Idle;
+        self.dm_relay = None;
         self.dm_call_deadline = None;
         self.audio_loading = false;
         self.audio_error = None;
@@ -595,6 +621,7 @@ impl App {
         self.chat_media = chat_media::State::default();
         self.space_action = None;
         self.moderation = moderation::State::default();
+        self.space_permissions = space_permissions::State::default();
         self.settings_error = None;
         self.sound_player.stop();
         self.voice_sounds = sounds::VoiceSounds::default();
@@ -645,7 +672,7 @@ impl App {
         }
         self.socket_revision += 1;
         self.socket_ready = false;
-        self.voice_roster = voice_roster::VoiceRoster::default();
+        self.voice_roster.remove_origin(None);
         self.status = None;
         let revision = self.socket_revision;
         let session_id = self.session_id;
@@ -681,7 +708,7 @@ impl App {
             self.viewing_voice = true;
             return;
         }
-        if !self.socket_ready
+        if !self.socket_ready_for(&channel)
             || !self
                 .channels
                 .iter()
@@ -731,7 +758,16 @@ impl App {
     }
 
     fn begin_voice(&mut self, channel: String, space: Option<String>) {
-        let Some(session) = self.session.clone() else {
+        self.begin_voice_with_grant(channel, space, None);
+    }
+
+    fn begin_voice_with_grant(
+        &mut self,
+        channel: String,
+        space: Option<String>,
+        grant: Option<api::VoiceToken>,
+    ) {
+        let Some(session) = self.session_for_space(&channel).cloned() else {
             return;
         };
         let previous = self.voice_task.take();
@@ -742,10 +778,12 @@ impl App {
             .map(|item| item.name.clone());
         self.voice_channel = Some(channel.clone());
         self.viewing_voice = true;
-        let target = if space.is_some() {
-            voice_control::Target::Space(channel)
+        let target = if let Some(grant) = grant {
+            voice_control::Target::Granted(grant)
+        } else if space.is_some() {
+            voice_control::Target::Space(federation::wire_id(&channel).to_owned())
         } else {
-            voice_control::Target::Direct(channel)
+            voice_control::Target::Direct(federation::wire_id(&channel).to_owned())
         };
         self.voice_space = space;
         self.voice_connecting = true;
@@ -814,6 +852,8 @@ impl App {
         self.share_revision += 1;
         self.share_phase = SharePhase::Idle;
         self.share_status = None;
+        self.share_active = None;
+        self.share_pending = false;
         self.media_room = None;
         self.input_level = None;
         self.videos_control = None;
@@ -851,7 +891,7 @@ impl App {
     pub(crate) fn microphone_blocker(&self) -> Option<&'static str> {
         if !self.voice_active {
             Some("Микрофон доступен после подключения к звонку.")
-        } else if !self.socket_ready {
+        } else if !self.voice_socket_ready() {
             Some("Дождитесь подключения к серверу.")
         } else if self.space_muted {
             Some("Микрофон выключен модератором.")
@@ -859,6 +899,8 @@ impl App {
             Some("В этом канале вам запрещено говорить.")
         } else if self.voice_deafened {
             Some("Сначала включите звук.")
+        } else if self.desktop_talk_blocks_mic() {
+            Some("Удерживайте сочетание клавиш для разговора.")
         } else {
             None
         }
@@ -944,6 +986,7 @@ impl App {
             microphone_status: status,
             error: self.audio_error.as_deref(),
             volume: selection.input_volume,
+            processing: selection.processing,
             level: self
                 .input_level
                 .as_ref()
@@ -973,6 +1016,12 @@ impl App {
                 self.preferences.audio = self.audio_selection.borrow().clone();
                 self.save_preferences();
             }
+            Some(ui_audio_devices::Action::Processing(processing)) => {
+                self.audio_selection
+                    .send_modify(|devices| devices.processing = processing);
+                self.preferences.audio = self.audio_selection.borrow().clone();
+                self.save_preferences();
+            }
             None => {}
         }
     }
@@ -986,7 +1035,7 @@ impl App {
     }
 
     pub(crate) fn can_share_screen(&self, audio: bool) -> bool {
-        self.socket_ready
+        self.voice_socket_ready()
             && self.media_room.as_ref().is_some_and(|room| {
                 room.connection_state() == ConnectionState::Connected
                     && screen_share::can_publish(room, audio)
@@ -994,12 +1043,17 @@ impl App {
     }
 
     pub(crate) fn open_share_menu(&mut self) {
-        if !self.can_share_screen(false) || self.share_phase != SharePhase::Idle {
+        let replacing = self.share_phase == SharePhase::Active;
+        if !self.can_share_screen(false)
+            || self.picker_task.is_some()
+            || self.share_pending
+            || (!replacing && self.share_phase != SharePhase::Idle)
+        {
             return;
         }
         self.share_status = None;
-        self.share_system_audio = false;
-        self.share_setup = Some(ui_share::Setup::open());
+        self.share_system_audio = self.share_active.is_some_and(|active| active.audio);
+        self.share_setup = Some(ui_share::Setup::open(replacing));
     }
 
     pub(crate) fn choose_window(&mut self) {
@@ -1009,7 +1063,12 @@ impl App {
     }
 
     fn launch_screen_picker(&mut self, frame: &eframe::Frame) {
-        if !std::mem::take(&mut self.pick_window) || !self.can_share_screen(false) {
+        if !std::mem::take(&mut self.pick_window)
+            || !self.can_share_screen(false)
+            || self.picker_task.is_some()
+            || self.share_pending
+            || !matches!(self.share_phase, SharePhase::Idle | SharePhase::Active)
+        {
             return;
         }
         let Ok(handle) = frame.window_handle() else {
@@ -1026,8 +1085,10 @@ impl App {
                 return;
             }
         };
-        self.share_revision += 1;
-        self.share_phase = SharePhase::Selecting;
+        if self.share_phase == SharePhase::Idle {
+            self.share_revision += 1;
+            self.share_phase = SharePhase::Selecting;
+        }
         let report = self.share_reporter();
         self.picker_task = Some(self.runtime.spawn(async move {
             report
@@ -1053,8 +1114,14 @@ impl App {
         audio: bool,
     ) {
         if (audio && !selection.is_monitor()) || !self.can_share_screen(audio) {
-            self.share_phase = SharePhase::Idle;
             self.share_status = Some("Демонстрация экрана сейчас недоступна.".into());
+            return;
+        }
+        if self.share_phase == SharePhase::Active {
+            self.queue_share_command(screen_share::Command::Replace(selection, audio));
+            return;
+        }
+        if self.share_phase != SharePhase::Idle {
             return;
         }
         let Some(room) = self.media_room.clone() else {
@@ -1064,19 +1131,50 @@ impl App {
         self.share_system_audio = audio;
         self.share_phase = SharePhase::Starting;
         self.share_status = None;
-        let (stop, stopped) = oneshot::channel();
+        let (stop, stopped) = watch::channel(false);
+        let (commands, incoming) = mpsc::channel(1);
         self.share_stop = Some(stop);
+        self.share_commands = Some(commands);
         let report = self.share_reporter();
-        let ready = report.clone();
+        let state_report = report.clone();
         let config = self.share_config;
         self.runtime.spawn(async move {
-            let result =
-                screen_share::run(room, selection, audio, config, stopped, async move || {
-                    ready.send(ShareEvent::Active).await;
-                })
-                .await;
+            let control = screen_share::Control {
+                stop: stopped,
+                commands: incoming,
+            };
+            let result = screen_share::run(room, selection, audio, config, control, move |event| {
+                let report = state_report.clone();
+                async move { report.send(ShareEvent::State(event)).await }
+            })
+            .await;
             report.send(ShareEvent::Finished(result)).await;
         });
+    }
+
+    fn queue_share_command(&mut self, command: screen_share::Command) {
+        if self.share_pending {
+            return;
+        }
+        if self
+            .share_commands
+            .as_ref()
+            .is_some_and(|sender| sender.try_send(command).is_ok())
+        {
+            self.share_pending = true;
+            self.share_status = None;
+        }
+    }
+
+    pub(crate) fn set_screen_audio(&mut self, enabled: bool) {
+        if self.share_phase == SharePhase::Active
+            && self
+                .share_active
+                .is_some_and(|active| active.monitor && active.audio != enabled)
+            && (!enabled || self.can_share_screen(true))
+        {
+            self.queue_share_command(screen_share::Command::Audio(enabled));
+        }
     }
 
     pub(crate) fn stop_screen_share(&mut self) {
@@ -1085,11 +1183,16 @@ impl App {
         self.pick_window = false;
         if let Some(picker) = self.picker_task.take() {
             picker.abort();
-            self.share_revision += 1;
-            self.share_phase = SharePhase::Idle;
+            if self.share_phase == SharePhase::Selecting {
+                self.share_revision += 1;
+                self.share_phase = SharePhase::Idle;
+            }
         }
         if let Some(stop) = self.share_stop.take() {
-            let _ = stop.send(());
+            let _ = stop.send(true);
+            self.share_commands = None;
+            self.share_active = None;
+            self.share_pending = false;
             self.share_phase = SharePhase::Stopping;
             self.sync_voice();
         }
@@ -1170,7 +1273,7 @@ impl App {
         let room = self
             .media_room
             .as_deref()
-            .filter(|_| self.socket_ready && !self.permission_muted);
+            .filter(|_| self.voice_socket_ready() && !self.permission_muted);
         self.camera.button(ui, self.runtime.handle(), room);
         if active != self.camera.is_broadcasting() {
             self.sync_voice();
@@ -1180,21 +1283,45 @@ impl App {
     fn apply_share(&mut self, event: ShareEvent) {
         match event {
             ShareEvent::Selected(result) => {
-                self.picker_task = None;
-                self.share_phase = SharePhase::Idle;
+                if self.picker_task.take().is_none() {
+                    return;
+                }
+                if self.share_phase == SharePhase::Selecting {
+                    self.share_phase = SharePhase::Idle;
+                }
                 match result {
                     Ok(Some(selection)) => self.start_screen_share(selection, false),
                     Ok(None) => {}
                     Err(error) => self.share_status = Some(error),
                 }
             }
-            ShareEvent::Active if self.share_phase == SharePhase::Starting => {
+            ShareEvent::State(screen_share::Event::Started(active))
+                if self.share_phase == SharePhase::Starting =>
+            {
                 self.share_phase = SharePhase::Active;
+                self.share_active = Some(active);
             }
-            ShareEvent::Active => {}
+            ShareEvent::State(screen_share::Event::Changed(active, error))
+                if self.share_phase == SharePhase::Active =>
+            {
+                self.share_active = Some(active);
+                self.share_pending = false;
+                self.share_status = error;
+                if active.audio && !self.can_share_screen(true) {
+                    self.set_screen_audio(false);
+                }
+            }
+            ShareEvent::State(_) => {}
             ShareEvent::Finished(result) => {
                 self.stream_watchers.clear();
                 self.share_stop = None;
+                self.share_commands = None;
+                self.share_active = None;
+                self.share_pending = false;
+                self.share_setup = None;
+                if let Some(picker) = self.picker_task.take() {
+                    picker.abort();
+                }
                 self.share_phase = SharePhase::Idle;
                 self.share_status = result.err();
             }
@@ -1206,13 +1333,15 @@ impl App {
         voice_control::Preferences {
             muted: self.voice_wanted.muted
                 || self.space_muted
+                || self.desktop_talk_blocks_mic()
                 || self.microphone_permission_denied()
-                || !self.socket_ready,
+                || !self.voice_socket_ready(),
             deafened: self.voice_wanted.deafened || self.space_deafened,
         }
     }
 
     fn sync_voice(&mut self) {
+        self.sync_desktop_talk();
         let effective = self.effective_voice();
         self.voice_muted = effective.muted || effective.deafened;
         self.voice_deafened = effective.deafened;
@@ -1225,26 +1354,28 @@ impl App {
                 true
             });
         }
+        let presence = self
+            .voice_channel
+            .as_ref()
+            .filter(|_| self.voice_active)
+            .map(|channel| socket::VoicePresence {
+                channel: channel.clone(),
+                direct: self.voice_space.is_none(),
+                muted: self.voice_applied.muted
+                    || self.voice_applied.deafened
+                    || self.space_muted
+                    || self.microphone_permission_denied(),
+                deafened: self.voice_applied.deafened || self.space_deafened,
+                sharing: self.share_phase == SharePhase::Active,
+                camera: self.camera.is_broadcasting(),
+            });
+        self.sync_remote_voice(presence.as_ref());
+        let home = presence.filter(|value| federation::scoped_parts(&value.channel).is_none());
         self.socket_control.send_if_modified(|state| {
-            let presence = self
-                .voice_channel
-                .as_ref()
-                .filter(|_| self.voice_active)
-                .map(|channel| socket::VoicePresence {
-                    channel: channel.clone(),
-                    direct: self.voice_space.is_none(),
-                    muted: self.voice_applied.muted
-                        || self.voice_applied.deafened
-                        || self.space_muted
-                        || self.microphone_permission_denied(),
-                    deafened: self.voice_applied.deafened || self.space_deafened,
-                    sharing: self.share_phase == SharePhase::Active,
-                    camera: self.camera.is_broadcasting(),
-                });
-            if state.voice == presence {
+            if state.voice == home {
                 return false;
             }
-            state.voice = presence;
+            state.voice = home;
             true
         });
     }
@@ -1361,10 +1492,10 @@ impl App {
                 }
             }
             voice_control::Event::PublishPermissionsChanged => {
-                if !self.can_share_screen(
-                    self.share_system_audio && self.share_phase != SharePhase::Selecting,
-                ) {
+                if !self.can_share_screen(false) {
                     self.stop_screen_share();
+                } else if !self.can_share_screen(true) {
+                    self.set_screen_audio(false);
                 }
                 if !self
                     .media_room
@@ -1394,7 +1525,7 @@ impl App {
         let (Some(channel), Some(last), Some(commands)) = (
             self.selected_channel.as_ref(),
             self.messages.last(),
-            self.chat_commands.as_ref(),
+            self.chat_socket(),
         ) else {
             return;
         };
@@ -1448,7 +1579,7 @@ impl App {
     }
 
     fn load_channels(&mut self, space: String) {
-        let Some(session) = self.session.clone() else {
+        let Some(session) = self.session_for_space(&space).cloned() else {
             return;
         };
         if self.selected_space.as_deref() != Some(&space) {
@@ -1470,7 +1601,17 @@ impl App {
         self.launch(async move {
             let result = details_api
                 .space_details(&details_session, &details_space)
-                .await;
+                .await
+                .map(|mut details| {
+                    if federation::scoped_parts(&details_space).is_some() {
+                        details.id = details_space.clone();
+                        for channel in &mut details.channels {
+                            channel.id =
+                                federation::scoped_id(&details_session.origin, &channel.id);
+                        }
+                    }
+                    details
+                });
             Update::SpaceDetails {
                 space: details_space,
                 selection,
@@ -1501,7 +1642,8 @@ impl App {
     }
 
     fn load_history(&mut self, older: bool) {
-        let (Some(session), Some(channel)) = (self.session.clone(), self.selected_channel.clone())
+        let (Some(session), Some(channel)) =
+            (self.chat_session().cloned(), self.selected_channel.clone())
         else {
             return;
         };
@@ -1528,7 +1670,13 @@ impl App {
                     .direct_messages(&session, &channel, before.as_deref())
                     .await
                     .map(|messages| messages.into_iter().map(ChatMessage::from).collect()),
-            };
+            }
+            .map(|mut messages| {
+                for message in &mut messages {
+                    message.channel_id.clone_from(&channel);
+                }
+                messages
+            });
             Update::History {
                 channel,
                 selection,
@@ -1545,17 +1693,32 @@ impl App {
     }
 
     pub(crate) fn profile_image(&self, reference: &str) -> Option<egui::TextureHandle> {
+        let origin = &self.chat_session()?.origin;
+        self.profile_image_at(origin, reference)
+    }
+
+    pub(crate) fn profile_image_at(
+        &self,
+        origin: &url::Url,
+        reference: &str,
+    ) -> Option<egui::TextureHandle> {
         self.ui_images.get(
             &self.repaint,
             self.runtime.handle(),
             &self.api,
-            &self.session.as_ref()?.origin,
+            origin,
             reference,
         )
     }
 
     pub(crate) fn current_profile<'a>(&'a self, user: &'a User) -> &'a User {
-        self.updated_profiles.get(&user.id).unwrap_or(user)
+        let origin = user
+            .delivered_by
+            .as_ref()
+            .or_else(|| self.chat_session().map(|session| &session.origin));
+        let key = origin.map(|origin| self.space_key(origin, &user.id));
+        key.and_then(|key| self.updated_profiles.get(&key))
+            .unwrap_or(user)
     }
 
     pub(crate) fn send_message(&mut self) {
@@ -1580,7 +1743,8 @@ impl App {
             ));
             return;
         }
-        let (Some(session), Some(channel)) = (self.session.clone(), self.selected_channel.clone())
+        let (Some(session), Some(channel)) =
+            (self.chat_session().cloned(), self.selected_channel.clone())
         else {
             return;
         };
@@ -1604,7 +1768,11 @@ impl App {
                     .send_direct(&session, &channel, outgoing)
                     .await
                     .map(ChatMessage::from),
-            };
+            }
+            .map(|mut message| {
+                message.channel_id.clone_from(&channel);
+                message
+            });
             Update::Sent {
                 kind,
                 channel,
@@ -1621,19 +1789,34 @@ impl App {
         self.status = Some(error.to_string());
     }
 
-    fn upsert_message(&mut self, message: ChatMessage) {
+    fn upsert_message(&mut self, mut message: ChatMessage) {
         if self.selected_channel.as_deref() != Some(&message.channel_id)
             || self.deleted_messages.contains(&message.id)
         {
             return;
         }
+        let embeds = self.message_actions.take_pending_embeds(&message.id);
         if let Some(existing) = self
             .messages
             .iter_mut()
             .find(|current| current.id == message.id)
         {
+            if existing.edited_at > message.edited_at {
+                return;
+            }
+            if let Some(embeds) = embeds {
+                message.embeds = embeds;
+            } else if message.embeds.is_empty()
+                && existing.edited_at == message.edited_at
+                && existing.content == message.content
+            {
+                std::mem::swap(&mut message.embeds, &mut existing.embeds);
+            }
             *existing = message;
         } else {
+            if let Some(embeds) = embeds {
+                message.embeds = embeds;
+            }
             self.messages.push(message);
         }
         self.messages.sort_unstable_by(message_order);
@@ -1665,6 +1848,40 @@ impl App {
         self.messages.sort_unstable_by(message_order);
     }
 
+    fn merge_socket_ready(
+        &mut self,
+        origin: Option<&url::Url>,
+        unread: HashMap<String, u32>,
+        voice: voice_roster::Snapshot,
+        spaces: Vec<voice_roster::SpaceChannels>,
+    ) {
+        let owns = |channel: &str| {
+            federation::scoped_parts(channel).map(|(source, _)| source)
+                == origin.map(url::Url::as_str)
+        };
+        self.unread_counts.retain(|channel, _| !owns(channel));
+        self.unread_counts
+            .extend(unread.into_iter().map(|(channel, count)| {
+                if let Some(origin) = origin {
+                    (federation::scoped_id(origin, &channel), count)
+                } else {
+                    (channel, count)
+                }
+            }));
+        self.requested_reads.retain(|channel, _| !owns(channel));
+        self.voice_roster.replace_origin(origin, voice, spaces);
+        if (origin.is_some() || self.connected_once)
+            && self.selected_channel.as_deref().is_some_and(owns)
+        {
+            self.channel_selection += 1;
+            self.messages.clear();
+            self.deleted_messages.clear();
+            self.has_older = false;
+            self.loading_messages = false;
+            self.load_history(false);
+        }
+    }
+
     fn update_socket(&mut self, event: socket::Event) {
         match event {
             socket::Event::Ready {
@@ -1677,9 +1894,7 @@ impl App {
                 self.socket_ready = true;
                 self.dm_commands = Some(commands);
                 self.chat_commands = Some(reads);
-                self.unread_counts = unread;
-                self.requested_reads.clear();
-                self.voice_roster.reset(voice, spaces);
+                self.merge_socket_ready(None, unread, voice, spaces);
                 self.load_notifications();
                 self.sync_voice();
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
@@ -1688,19 +1903,57 @@ impl App {
                 if self.chat_kind == ChatKind::Direct {
                     self.load_social();
                 }
-                if self.connected_once {
-                    // Fetch authoritative history again after missing live updates.
-                    self.channel_selection += 1;
-                    self.messages.clear();
-                    self.deleted_messages.clear();
-                    self.has_older = false;
-                    self.loading_messages = false;
-                    self.load_history(false);
-                }
                 self.connected_once = true;
             }
+            socket::Event::Reconnecting => {
+                self.socket_ready = false;
+                self.voice_roster.remove_origin(None);
+                self.dm_commands = None;
+                self.chat_commands = None;
+                if self
+                    .dm_call
+                    .dm_channel_id()
+                    .is_some_and(|id| federation::scoped_parts(id).is_none())
+                {
+                    self.drop_dm_call();
+                }
+                if self
+                    .voice_channel
+                    .as_deref()
+                    .is_some_and(|id| federation::scoped_parts(id).is_none())
+                {
+                    self.stop_screen_share();
+                    self.camera.stop();
+                }
+                self.sync_voice();
+            }
+            socket::Event::AuthenticationFailed => {
+                self.logout();
+                self.status = Some("Сессия завершилась. Войдите снова.".into());
+            }
+            event => self.apply_scoped_event(None, event),
+        }
+    }
+
+    fn apply_scoped_event(&mut self, origin: Option<&url::Url>, event: socket::Event) {
+        let key = |id: String| match origin {
+            Some(origin) => federation::scoped_id(origin, &id),
+            None => id,
+        };
+        let owns = |id: &str| {
+            federation::scoped_parts(id).map(|(source, _)| source) == origin.map(url::Url::as_str)
+        };
+        let from_social = self.social_session().is_some_and(|session| {
+            let source = origin.or_else(|| self.session.as_ref().map(|primary| &primary.origin));
+            source == Some(&session.origin)
+        });
+        match event {
+            socket::Event::Ready { .. }
+            | socket::Event::Reconnecting
+            | socket::Event::AuthenticationFailed => {}
             socket::Event::Unread(counts) => {
                 for (channel, count) in counts {
+                    let channel = key(channel);
                     if count == 0 {
                         self.unread_counts.remove(&channel);
                     } else {
@@ -1712,34 +1965,44 @@ impl App {
                 channel,
                 user,
                 name,
-            } => self.apply_typing(channel, user, name),
-            socket::Event::Reconnecting => {
-                self.socket_ready = false;
-                self.voice_roster = voice_roster::VoiceRoster::default();
-                self.dm_commands = None;
-                self.chat_commands = None;
-                self.drop_dm_call();
-                self.stop_screen_share();
-                self.camera.stop();
-                self.sync_voice();
-            }
-            socket::Event::AuthenticationFailed => {
-                self.logout();
-                self.status = Some("Сессия завершилась. Войдите снова.".into());
-            }
-            socket::Event::Changed(message) => {
+            } => self.apply_typing(key(channel), user, name),
+            socket::Event::Changed(mut message) => {
+                message.channel_id = key(message.channel_id);
                 if self.chat_kind == ChatKind::Channel {
                     self.upsert_message(message);
                 }
             }
-            socket::Event::Reaction(change) => self.apply_message_reaction(change),
-            socket::Event::NotificationSetting(setting) => self.notifications.receive(setting),
-            socket::Event::Received(message) => {
-                self.realtime_message_sound(
+            socket::Event::Reaction(change) => {
+                if self.selected_channel.as_deref().is_some_and(owns) {
+                    self.apply_message_reaction(change);
+                }
+            }
+            socket::Event::EmbedsResolved {
+                direct,
+                channel_id,
+                message_id,
+                embeds,
+            } => {
+                let kind = if direct {
+                    ChatKind::Direct
+                } else {
+                    ChatKind::Channel
+                };
+                self.apply_chat_embeds(kind, &key(channel_id), message_id, embeds);
+            }
+            socket::Event::NotificationSetting(setting) => {
+                self.notifications.receive(setting.scoped(origin))
+            }
+            socket::Event::Received(mut message) => {
+                message.channel_id = key(message.channel_id);
+                self.realtime_message_alert(
                     &message.id,
-                    &message.user_id,
-                    Some(&message.channel_id),
-                    &message.content,
+                    desktop::DesktopMessage {
+                        channel: &message.channel_id,
+                        direct: false,
+                        author: &message.user_id,
+                        body: &message.content,
+                    },
                     message.mention_everyone,
                     &message.mention_role_ids,
                 );
@@ -1752,23 +2015,56 @@ impl App {
                 message_id,
             } => {
                 if self.chat_kind == ChatKind::Channel {
-                    self.delete_message(&channel_id, message_id);
+                    self.delete_message(&key(channel_id), message_id);
                 }
             }
-            socket::Event::Direct(event) => self.apply_direct_event(event),
+            socket::Event::Direct(event) => self.apply_direct_event(event.scoped(origin)),
             socket::Event::SocialChanged => {
-                if self.chat_kind == ChatKind::Direct {
+                if self.chat_kind == ChatKind::Direct && from_social {
                     self.load_social();
                 }
             }
-            socket::Event::DirectCall(event) => self.apply_dm_call(event),
+            socket::Event::DirectCall(event) => self.apply_dm_call(event.scoped(origin)),
             socket::Event::UserUpdated(user) => {
-                self.updated_profiles.insert(user.id.clone(), user);
+                self.updated_profiles.insert(key(user.id.clone()), user);
             }
-            socket::Event::ChannelUpdated { space, channel } => {
-                self.apply_channel_update(&space, channel)
+            socket::Event::ChannelUpdated { space, mut channel } => {
+                channel.id = key(channel.id);
+                let space = key(space);
+                if self.selected_space.as_deref() == Some(&space)
+                    && !self.channels.iter().any(|current| current.id == channel.id)
+                {
+                    self.load_channels(space);
+                } else {
+                    self.apply_channel_update(&space, channel);
+                }
+            }
+            socket::Event::ChannelDeleted { space, channel } => {
+                let space = key(space);
+                let channel = key(channel);
+                self.unread_counts.remove(&channel);
+                self.requested_reads.remove(&channel);
+                if self.voice_channel.as_deref() == Some(&channel) {
+                    self.leave_voice();
+                }
+                if self.selected_space.as_deref() == Some(&space) {
+                    self.channels.retain(|current| current.id != channel);
+                    if self.chat_kind == ChatKind::Channel
+                        && self.selected_channel.as_deref() == Some(&channel)
+                    {
+                        self.switch_channel(None, ChatKind::Channel);
+                    }
+                    self.load_channels(space);
+                }
+            }
+            socket::Event::SpaceAccessChanged { space } => {
+                let space = key(space);
+                if self.selected_space.as_deref() == Some(&space) {
+                    self.load_channels(space);
+                }
             }
             socket::Event::MemberChanged { space, member } => {
+                let space = key(space);
                 if let Some(details) = &mut self.space_details
                     && details.id == space
                 {
@@ -1784,6 +2080,7 @@ impl App {
                 }
             }
             socket::Event::MemberLeft { space, user } => {
+                let space = key(space);
                 if let Some(details) = &mut self.space_details
                     && details.id == space
                 {
@@ -1796,24 +2093,32 @@ impl App {
                 action,
                 elapsed,
             } => {
-                self.voice_roster.update(channel, user, action, elapsed);
+                self.voice_roster
+                    .update(key(channel), user, action, elapsed);
             }
             socket::Event::VoiceStatus { user, status } => {
-                self.voice_roster.set_status(user, status);
+                self.voice_roster.set_status(key(user), status);
             }
             socket::Event::SpaceVoice { space, voice } => {
-                self.voice_roster.replace_space(&space, voice);
+                self.voice_roster
+                    .replace_space(&key(space), voice.scoped(origin));
             }
             socket::Event::Presence { user_id, status } => {
-                self.direct.social.set_presence(&user_id, status);
-                if self
-                    .session
-                    .as_ref()
-                    .is_some_and(|session| session.user.id == user_id)
+                if from_social {
+                    self.direct.social.set_presence(&user_id, status);
+                }
+                if origin.is_none()
+                    && self
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.user.id == user_id)
                 {
                     self.account_presence = Some(status);
                 }
                 if let Some(member) = self.space_details.as_mut().and_then(|details| {
+                    if !owns(&details.id) {
+                        return None;
+                    }
                     details
                         .members
                         .iter_mut()
@@ -1823,7 +2128,7 @@ impl App {
                 }
             }
             socket::Event::VoiceDisconnected { channel, reason } => {
-                if self.voice_channel.as_deref() == Some(&channel) {
+                if self.voice_channel.as_deref() == Some(key(channel).as_str()) {
                     self.leave_voice();
                     self.voice_status = Some(
                         match reason.as_str() {
@@ -1842,7 +2147,7 @@ impl App {
                 restriction,
                 active,
             } => {
-                if self.voice_space.as_deref() == Some(&space) {
+                if self.voice_space.as_deref() == Some(key(space).as_str()) {
                     match restriction {
                         socket::Restriction::Mute => self.space_muted = active,
                         socket::Restriction::Deafen => self.space_deafened = active,
@@ -1862,10 +2167,13 @@ impl App {
     fn quiet_alerts(&self) -> bool {
         self.account_presence.map_or_else(
             || {
-                self.session
-                    .as_ref()
-                    .and_then(|session| self.current_profile(&session.user).status.as_deref())
-                    == Some("dnd")
+                self.session.as_ref().and_then(|session| {
+                    self.updated_profiles
+                        .get(&session.user.id)
+                        .unwrap_or(&session.user)
+                        .status
+                        .as_deref()
+                }) == Some("dnd")
             },
             |status| status == ui_roster::Presence::Dnd,
         )
@@ -1878,22 +2186,21 @@ impl App {
         self.sound_player.cue(cue);
     }
 
-    pub(crate) fn realtime_message_sound(
+    pub(crate) fn realtime_message_alert(
         &mut self,
         id: &str,
-        author: &str,
-        channel: Option<&str>,
-        content: &str,
+        message: desktop::DesktopMessage<'_>,
         everyone: bool,
         roles: &[String],
     ) {
-        let Some(user) = self.session.as_ref().map(|session| &session.user) else {
+        let channel = message.channel;
+        let Some(user) = self.session_for_space(channel).map(|session| &session.user) else {
             return;
         };
-        if self.quiet_alerts() || user.id == author {
+        if self.quiet_alerts() || user.id == message.author {
             return;
         }
-        let alert = channel.is_none_or(|channel| {
+        let alert = message.direct || {
             let space = self.voice_roster.space_for_channel(channel);
             let role = self
                 .space_details
@@ -1912,14 +2219,15 @@ impl App {
                 chrono::Utc::now().timestamp_millis(),
                 self.preferences.all_message_sounds,
                 notifications::Mentions {
-                    direct: content.contains(&format!("<@{}>", user.id)),
+                    direct: message.body.contains(&format!("<@{}>", user.id)),
                     everyone,
                     role,
                 },
             )
-        });
-        if alert && self.recent_alerts.insert(id) {
+        };
+        if alert && self.recent_alerts.insert(&format!("{channel}:{id}")) {
             self.play_sound(sounds::Cue::Message);
+            self.desktop_message_notice(message);
         }
     }
 
@@ -1985,6 +2293,7 @@ impl App {
 
     fn apply(&mut self, update: Update) {
         match update {
+            Update::Federation(update) => self.apply_federation(update),
             Update::NotificationList { revision, result } => {
                 self.apply_notification_list(revision, result)
             }
@@ -1993,6 +2302,7 @@ impl App {
             }
             Update::Attachment(event) => self.apply_attachment(event),
             Update::ChatStickers(result) => self.apply_chat_stickers(result),
+            Update::StickerMutation(update) => self.apply_sticker_update(update),
             Update::AudioDevices(result) => {
                 self.audio_loading = false;
                 match result {
@@ -2008,6 +2318,7 @@ impl App {
             Update::SearchChat { revision, result } => self.apply_chat_search(revision, result),
             Update::SpaceAction(result) => self.apply_space_action(result),
             Update::Moderation(update) => self.apply_moderation(update),
+            Update::PermissionEditor(update) => self.apply_permission_editor(update),
             update @ (Update::Login(_) | Update::RestoredSession(_)) => {
                 let restored = matches!(update, Update::RestoredSession(_));
                 let result = match update {
@@ -2029,6 +2340,7 @@ impl App {
                         self.registering = false;
                         zeroize::Zeroize::zeroize(&mut self.registration_invite);
                         self.reconnect();
+                        self.restore_federation();
                         if let Some(session) = self.session.clone() {
                             let api = self.api.clone();
                             self.launch(async move {
@@ -2083,7 +2395,12 @@ impl App {
                 }
             }
             Update::Spaces(result) => match result {
-                Ok(spaces) => {
+                Ok(mut spaces) => {
+                    spaces.extend(
+                        self.spaces
+                            .drain(..)
+                            .filter(|space| federation::scoped_parts(&space.id).is_some()),
+                    );
                     let chosen = self
                         .selected_space
                         .clone()
@@ -2114,7 +2431,15 @@ impl App {
             {
                 self.loading_channels = false;
                 match result {
-                    Ok(channels) => {
+                    Ok(mut channels) => {
+                        if let Some((origin, _)) = federation::scoped_parts(&space) {
+                            let origin = url::Url::parse(origin).ok();
+                            if let Some(origin) = origin {
+                                for channel in &mut channels {
+                                    channel.id = federation::scoped_id(&origin, &channel.id);
+                                }
+                            }
+                        }
                         self.voice_roster
                             .remember_space(&space, channels.iter().map(|channel| &channel.id));
                         let chosen = self
@@ -2198,12 +2523,12 @@ impl App {
                                 self.upsert_message(message);
                             }
                         } else if clear_draft {
-                            let previous = (kind, channel);
+                            let previous = (kind, channel.clone());
                             if self.saved_drafts.get(&previous) == Some(&text) {
                                 self.saved_drafts.remove(&previous);
                             }
                         }
-                        if kind == ChatKind::Direct && !self.socket_ready {
+                        if kind == ChatKind::Direct && !self.socket_ready_for(&channel) {
                             self.load_direct_channels();
                         }
                     }
@@ -2227,6 +2552,9 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.desktop_tick(ctx) {
+            return;
+        }
         self.zoom_shortcuts(ctx);
         for _ in 0..128 {
             let Ok(Envelope { session, update }) = self.rx.try_recv() else {
@@ -2246,16 +2574,17 @@ impl eframe::App for App {
         ui::render(ctx, self);
         ui_settings::render(ctx, self);
         space_actions::render(ctx, self);
+        space_permissions::render(ctx, self);
         moderation::render(ctx, self);
         chat_search::render(ctx, self);
         group_dm::render(ctx, self);
         ui_gifs::render(ctx, self);
-        chat_media::render(ctx, self);
+        chat_media::render(ctx, self, frame);
         message_actions::show_dialog(ctx, self);
         let room = self
             .media_room
             .clone()
-            .filter(|_| self.socket_ready && !self.permission_muted);
+            .filter(|_| self.voice_socket_ready() && !self.permission_muted);
         self.camera.menu(ctx, self.runtime.handle(), room);
         self.launch_screen_picker(frame);
         self.launch_attachment_picker(frame);
@@ -2300,13 +2629,22 @@ pub(crate) fn message_text(content: &str) -> Cow<'_, str> {
 }
 
 fn main() -> eframe::Result<()> {
+    if let Some(code) = desktop::exit_for_portable_update() {
+        std::process::exit(code);
+    }
+    let Some(launch) = desktop::Launch::start()
+        .map_err(|error| eframe::Error::AppCreation(std::io::Error::other(error).into()))?
+    else {
+        return Ok(());
+    };
     let icon = eframe::icon_data::from_png_bytes(include_bytes!(
         "../../../packages/desktop/build/icon.png"
     ))
     .ok();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 800.0])
-        .with_min_inner_size([640.0, 420.0]);
+        .with_min_inner_size([640.0, 420.0])
+        .with_visible(!launch.hidden);
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
@@ -2316,13 +2654,15 @@ fn main() -> eframe::Result<()> {
             viewport,
             ..Default::default()
         },
-        Box::new(|context| {
-            if std::env::args_os().any(|arg| arg == "--hidden") {
+        Box::new(move |context| {
+            if launch.minimized {
                 context
                     .egui_ctx
                     .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
-            Ok(Box::new(App::new(&context.egui_ctx)?))
+            let mut app = App::new(&context.egui_ctx)?;
+            launch.initialize(&mut app, context);
+            Ok(Box::new(app))
         }),
     )
 }

@@ -1,4 +1,8 @@
-use std::{io, os::windows::ffi::OsStrExt};
+use std::{
+    io,
+    os::windows::ffi::OsStrExt,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use eframe::egui::{self, RichText, Ui};
 use windows::{
@@ -17,13 +21,41 @@ use crate::{
     ui::{DANGER, SECONDARY, semibold},
 };
 
+mod installer;
+mod integration;
+mod protocol;
+mod update;
+mod win;
+
+use integration::{Bindings, ChannelActivation, Hotkey, Link, MAX_LINK, Notice, Shortcut, Target};
+pub(crate) use integration::{DesktopMessage, Launch, Preferences};
+
 const RUN: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const NAME: PCWSTR = w!("BackspaceNative");
 
 #[derive(Default)]
 pub(crate) struct Desktop {
+    worker: Option<win::Worker>,
+    tray_available: bool,
+    hidden: bool,
+    focused: bool,
+    quitting: bool,
     enabled: Option<bool>,
+    protocol: Option<bool>,
     error: Option<String>,
+    hotkeys: Option<Bindings>,
+    changing_hotkeys: bool,
+    talk_registered: bool,
+    talk_held: Arc<AtomicBool>,
+    talk_session: Option<u64>,
+    talk_generation: u64,
+    pending_channel: Option<ChannelActivation>,
+    pending_invite: Option<(String, Option<String>)>,
+    updater: update::Updater,
+}
+
+pub(crate) fn exit_for_portable_update() -> Option<i32> {
+    installer::run()
 }
 
 struct Key(HKEY);
@@ -60,16 +92,21 @@ fn enabled() -> windows::core::Result<bool> {
 }
 
 fn set_autostart(enable: bool, minimized: bool) -> Result<(), String> {
+    let suffix = if minimized { " --hidden" } else { "" };
     let command = enable
-        .then(|| startup_command(minimized))
+        .then(|| executable_command(suffix))
         .transpose()
         .map_err(|error| error.to_string())?;
+    reg_value(RUN, NAME, command.as_deref())
+}
+
+fn reg_value(path: PCWSTR, name: PCWSTR, value: Option<&[u8]>) -> Result<(), String> {
     let mut handle = HKEY::default();
-    // SAFETY: inputs are static strings. The output handle slot remains live.
+    // SAFETY: inputs are NUL-terminated strings. The output handle slot remains live.
     unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            RUN,
+            path,
             None,
             PCWSTR::null(),
             REG_OPTION_NON_VOLATILE,
@@ -82,14 +119,14 @@ fn set_autostart(enable: bool, minimized: bool) -> Result<(), String> {
     .ok()
     .map_err(|error| error.to_string())?;
     let key = Key(handle);
-    if let Some(command) = command {
-        // SAFETY: the key is live and command is a nul-terminated UTF-16 string in registry byte order.
-        unsafe { RegSetValueExW(key.0, NAME, None, REG_SZ, Some(&command)) }
+    if let Some(bytes) = value {
+        // SAFETY: the key and NUL-terminated UTF-16 value live throughout this call.
+        unsafe { RegSetValueExW(key.0, name, None, REG_SZ, Some(bytes)) }
             .ok()
             .map_err(|error| error.to_string())
     } else {
-        // SAFETY: the key is live and the value name is a static string.
-        let result = unsafe { RegDeleteValueW(key.0, NAME) };
+        // SAFETY: the key and value name live throughout this call.
+        let result = unsafe { RegDeleteValueW(key.0, name) };
         if result == ERROR_FILE_NOT_FOUND {
             Ok(())
         } else {
@@ -98,10 +135,9 @@ fn set_autostart(enable: bool, minimized: bool) -> Result<(), String> {
     }
 }
 
-fn startup_command(minimized: bool) -> io::Result<Vec<u8>> {
+fn executable_command(suffix: &str) -> io::Result<Vec<u8>> {
     let exe = std::env::current_exe()?;
     let quote = '"' as u16;
-    let suffix = if minimized { " --hidden" } else { "" };
     Ok(std::iter::once(quote)
         .chain(exe.as_os_str().encode_wide())
         .chain(std::iter::once(quote))
@@ -147,6 +183,89 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         )
         .color(SECONDARY),
     );
+    ui.separator();
+    let preferences = &mut app.preferences.desktop;
+    ui.checkbox(
+        &mut preferences.close_to_tray,
+        "Сворачивать в область уведомлений при закрытии",
+    );
+    if ui
+        .checkbox(
+            &mut preferences.system_notifications,
+            "Уведомления Windows о новых сообщениях",
+        )
+        .changed()
+        && !preferences.system_notifications
+        && let Some(worker) = &state.worker
+    {
+        let _ = worker.send(win::Command::Dismiss);
+    }
+    if state.protocol.is_none() {
+        match protocol::registered() {
+            Ok(value) => state.protocol = Some(value),
+            Err(error) => state.error = Some(error.to_string()),
+        }
+    }
+    let mut handler = state.protocol.unwrap_or(false);
+    if ui
+        .checkbox(
+            &mut handler,
+            "Предлагать Backspace Native для ссылок backspace://",
+        )
+        .changed()
+    {
+        match protocol::set_enabled(handler) {
+            Ok(()) => {
+                state.protocol = Some(handler);
+                state.error = None;
+            }
+            Err(error) => state.error = Some(error),
+        }
+    }
+    if state.protocol == Some(true) && ui.button("Приложения по умолчанию в Windows").clicked()
+    {
+        protocol::open_settings();
+    }
+    ui.separator();
+    ui.label(RichText::new("Глобальные сочетания клавиш").font(semibold(16.0)));
+    ui.label(
+        RichText::new("Пример Ctrl+Alt+M. Оставьте поле пустым, чтобы снять назначение.")
+            .color(SECONDARY),
+    );
+    let bindings = state
+        .hotkeys
+        .get_or_insert_with(|| preferences.hotkeys.clone());
+    for (label, chord) in [
+        ("Включить или выключить микрофон", &mut bindings.mute),
+        ("Включить или выключить звук", &mut bindings.deafen),
+        ("Удерживать для разговора", &mut bindings.talk),
+        ("Включить или выключить камеру", &mut bindings.camera),
+        ("Начать или остановить демонстрацию", &mut bindings.share),
+        ("Отключиться от звонка", &mut bindings.disconnect),
+    ] {
+        ui.label(label);
+        ui.add_enabled(
+            !state.changing_hotkeys,
+            egui::TextEdit::singleline(chord).char_limit(24),
+        );
+    }
+    if ui
+        .add_enabled(
+            !state.changing_hotkeys && state.worker.is_some(),
+            egui::Button::new("Применить сочетания"),
+        )
+        .clicked()
+        && let Some(worker) = &state.worker
+    {
+        match worker.send(win::Command::Hotkeys(bindings.clone())) {
+            Ok(()) => state.changing_hotkeys = true,
+            Err(error) => state.error = Some(error),
+        }
+    }
+    ui.separator();
+    state
+        .updater
+        .render(ui, app.runtime.handle(), app.voice_channel.is_some());
     if let Some(error) = &state.error {
         ui.label(RichText::new(error).color(DANGER));
     }

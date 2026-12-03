@@ -26,6 +26,7 @@ use tokio::sync::mpsc;
 use crate::{
     audio_capture::{self, AudioCapture, AudioFrames, CaptureError, CaptureMode},
     audio_devices::{self, Selection},
+    microphone,
 };
 
 pub(crate) enum CallEvent {
@@ -36,6 +37,7 @@ pub(crate) enum CallEvent {
     SpeakersChanged,
     PublishPermissionsChanged,
     MicrophoneFailed(String),
+    MicrophoneProcessingChanged,
     StreamWatcher { identity: String, watching: bool },
     StreamEnded(String),
 }
@@ -98,6 +100,7 @@ struct Microphone {
     source: NativeAudioSource,
     _capture: AudioCapture,
     frames: AudioFrames,
+    processing: microphone::Processor,
 }
 
 impl Microphone {
@@ -108,6 +111,7 @@ impl Microphone {
             .await
             .ok_or("Захват микрофона завершился.")?
             .map_err(|error| format!("Захват микрофона прервался. {error}"))?;
+        self.processing.process(&mut samples)?;
         level.store(scale_microphone(&mut samples, volume), Ordering::Relaxed);
         let frame = AudioFrame {
             data: Cow::Owned(samples),
@@ -306,17 +310,32 @@ impl Call {
         None
     }
 
-    pub(crate) fn select_devices(&mut self, devices: Selection) -> Result<(), String> {
+    pub(crate) fn audio_problem(&self) -> Option<String> {
+        self.playback_problem.clone().or_else(|| {
+            self.microphone
+                .as_ref()
+                .and_then(|microphone| microphone.processing.problem.clone())
+        })
+    }
+
+    pub(crate) async fn select_devices(&mut self, devices: Selection) {
         self.devices.input = devices.input;
         self.devices.input_volume = devices.input_volume;
-        if self.devices.output == devices.output && self.playback_problem.is_none() {
-            return Ok(());
+        if self.devices.processing != devices.processing {
+            self.devices.processing = devices.processing;
+            if let Some(microphone) = &mut self.microphone {
+                microphone.processing.configure(devices.processing).await;
+            }
         }
-        audio_devices::switch_output(&self.audio, devices.output.as_deref())
-            .map_err(|error| error.to_string())?;
-        self.devices.output = devices.output;
-        self.playback_problem = None;
-        Ok(())
+        if self.devices.output != devices.output || self.playback_problem.is_some() {
+            match audio_devices::switch_output(&self.audio, devices.output.as_deref()) {
+                Ok(()) => {
+                    self.devices.output = devices.output;
+                    self.playback_problem = None;
+                }
+                Err(error) => self.playback_problem = Some(error.to_string()),
+            }
+        }
     }
 
     pub(crate) async fn set_muted(
@@ -345,11 +364,15 @@ impl Call {
     pub(crate) async fn next_event(&mut self) -> Option<CallEvent> {
         loop {
             let event = if let Some(microphone) = &mut self.microphone {
+                let processing_failed = microphone.processing.problem.is_some();
                 tokio::select! {
                     event = self.events.recv() => event?,
                     result = microphone.send_frame(self.devices.input_volume, &self.input_level) => {
                         if let Err(error) = result {
                             return Some(CallEvent::MicrophoneFailed(error));
+                        }
+                        if microphone.processing.problem.is_some() != processing_failed {
+                            return Some(CallEvent::MicrophoneProcessingChanged);
                         }
                         continue;
                     }
@@ -597,6 +620,8 @@ impl Call {
         wants_microphone: impl Fn() -> bool,
     ) -> Result<(), String> {
         let local = self.room.local_participant();
+        let mut processing = microphone::Processor::default();
+        processing.configure(self.devices.processing).await;
         if !wants_microphone() || !microphone_allowed(&self.room) {
             return Err("Включение микрофона отменено.".into());
         }
@@ -640,6 +665,7 @@ impl Call {
             source,
             _capture: capture,
             frames,
+            processing,
         });
         Ok(())
     }

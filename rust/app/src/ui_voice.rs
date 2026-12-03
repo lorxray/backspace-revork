@@ -115,14 +115,14 @@ struct Participant {
 }
 
 fn profile(app: &App, channel: &str, id: &str) -> Option<User> {
-    let user = app
-        .session
-        .as_ref()
+    let session = app.session_for_space(channel);
+    let user = session
         .map(|session| &session.user)
         .filter(|user| user.id == id)
         .or_else(|| {
             app.space_details
                 .as_ref()
+                .filter(|space| app.voice_space.as_ref() == Some(&space.id))
                 .and_then(|space| space.members.iter().find(|member| member.user_id == id))
                 .map(|member| &member.user.account)
         })
@@ -137,7 +137,13 @@ fn profile(app: &App, channel: &str, id: &str) -> Option<User> {
                         .find(|user| user.id == id || user.home_user_id.as_deref() == Some(id))
                 })
         });
-    user.map(|user| app.current_profile(user).clone())
+    user.map(|user| {
+        let mut user = user.clone();
+        user.delivered_by = session.map(|session| session.origin.clone());
+        let mut displayed = app.current_profile(&user).clone();
+        displayed.delivered_by = user.delivered_by;
+        displayed
+    })
 }
 
 pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
@@ -151,12 +157,13 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
     };
     let channel = app.voice_channel.as_deref().unwrap_or_default();
     let mut people = Vec::new();
-    if let Some(session) = &app.session {
-        let user = app.current_profile(&session.user);
+    if let Some(session) = app.session_for_space(channel) {
+        let mut user = session.user.clone();
+        user.delivered_by = Some(session.origin.clone());
         people.push(Participant {
             id: user.id.clone(),
-            name: format!("{} (вы)", display_name(user)),
-            account: Some(user.clone()),
+            name: format!("{} (вы)", display_name(&user)),
+            account: Some(user),
             speaking: app.microphone_speaking(),
             muted: app.voice_muted,
             offers: Vec::new(),
@@ -191,7 +198,7 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
             id: identity.to_string(),
             name,
             speaking: participant.is_speaking() && !app.voice_deafened,
-            muted: app.voice_roster.status(roster_id).is_muted,
+            muted: app.voice_roster.status_for(channel, roster_id).is_muted,
             account,
             offers: app
                 .video_offers
