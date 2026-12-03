@@ -122,6 +122,9 @@ screen video and audio, and camera tracks. Use LiveKit 1.9.11 for the
 current Backspace deployment. Add `--federation` to launch a second Backspace
 server for testing. Set `BACKSPACE_NATIVE_TEST_SERVER_DIR` to the server
 package directory to test a different checkout with its installed dependencies.
+On hosts with virtual network adapters, `BACKSPACE_NATIVE_TEST_MEDIA_IP`
+can select a local IPv4 address for LiveKit media. The fixture signaling
+servers listen on loopback.
 On Windows, `BACKSPACE_NATIVE_TEST_SYSTEM_LOOPBACK=1` adds live system audio
 switches to the screen fixture. Set `BACKSPACE_NATIVE_TEST_BROWSER` to a
 Chromium executable to include a peer running the web client's LiveKit SDK.

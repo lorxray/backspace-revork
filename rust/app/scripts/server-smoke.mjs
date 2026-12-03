@@ -6,7 +6,7 @@ import { once } from 'node:events';
 import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -46,11 +46,15 @@ async function waitForHttp(child, url, name) {
 }
 
 async function startLiveKit(binary) {
+  const mediaIp = process.env.BACKSPACE_NATIVE_TEST_MEDIA_IP;
+  assert.ok(!mediaIp || Object.values(networkInterfaces()).flat().some(
+    address => address.family === 'IPv4' && !address.internal && address.address === mediaIp,
+  ), 'the fixture media address must belong to a local IPv4 interface');
   const port = await reservePort();
   let tcp;
   do { tcp = await reservePort(); } while (tcp === port);
   const udpProbe = createSocket('udp4');
-  udpProbe.bind(0, '127.0.0.1');
+  udpProbe.bind(0, mediaIp || '127.0.0.1');
   await once(udpProbe, 'listening');
   const udp = udpProbe.address().port;
   await new Promise(resolve => udpProbe.close(resolve));
@@ -60,10 +64,11 @@ async function startLiveKit(binary) {
     '  tcp_port: ' + tcp,
     '  udp_port: ' + udp,
     '  use_external_ip: false',
-    '  enable_loopback_candidate: true',
+    '  enable_loopback_candidate: ' + !mediaIp,
+    ...(mediaIp ? ['  ips:', '    includes:', '      - ' + mediaIp + '/32'] : []),
   ].join('\n');
   livekit = spawn(await realpath(path.resolve(binary)), [
-    '--dev', '--bind', '127.0.0.1', '--node-ip', '127.0.0.1', '--config-body', config,
+    '--dev', '--bind', '127.0.0.1', '--node-ip', mediaIp || '127.0.0.1', '--config-body', config,
   ], { cwd: scratch, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   for (const stream of [livekit.stdout, livekit.stderr]) {
     createInterface({ input: stream }).on('line', line => {

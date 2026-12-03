@@ -4,6 +4,7 @@ The Windows x64 client is at 1.12.1. The [migration map](MAP.md) tracks feature
 coverage. The [app guide](app/README.md) has the Windows package command,
 controls and fixture configuration.
 
+The Windows candidate passed 44 Rust tests and 20 integration scenarios.
 The Backspace 1.12.1 and LiveKit 1.9.11 fixtures exercised peer sign-in,
 server-scoped messaging, federated friends and calls, role and permission
 changes, and changes to a live screen share. Independent Chromium and native
