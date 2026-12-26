@@ -140,6 +140,31 @@ impl State {
         merge(&mut self.settings, setting);
     }
 
+    pub(crate) fn muted(
+        &self,
+        space: Option<&str>,
+        channel: &str,
+        ctx: &eframe::egui::Context,
+    ) -> bool {
+        let now = chrono::Utc::now().timestamp_millis();
+        [
+            Some(Target::Channel(channel.into())),
+            space.map(|s| Target::Space(s.into())),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|target| self.setting(&target))
+        .any(|setting| {
+            if !setting.muted_at(now) {
+                return false;
+            }
+            if let Some(end) = setting.muted_until {
+                ctx.request_repaint_after(Duration::from_millis((end - now) as u64));
+            }
+            true
+        })
+    }
+
     pub(crate) fn play_channel_sound(
         &self,
         space: Option<&str>,
@@ -348,7 +373,9 @@ pub(crate) fn menu(ui: &mut Ui, app: &App, target: Target) -> Option<Change> {
         }
     };
     ui.add_enabled_ui(
-        app.socket_ready && app.notifications.editing.is_none(),
+        app.socket_ready_for(match &target {
+            Target::Space(id) | Target::Channel(id) => id,
+        }) && app.notifications.editing.is_none(),
         show,
     );
     if app.notifications.editing.as_ref() == Some(&target) {

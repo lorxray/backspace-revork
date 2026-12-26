@@ -62,6 +62,10 @@ pub struct User {
     pub username: String,
     pub display_name: Option<String>,
     pub avatar: Option<String>,
+    pub banner: Option<String>,
+    pub accent_color: Option<String>,
+    pub discoverable: Option<bool>,
+    pub show_activity: Option<bool>,
     pub avatar_color: Option<String>,
     pub home_instance: Option<String>,
     pub home_user_id: Option<String>,
@@ -82,6 +86,9 @@ pub struct Space {
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
+    pub banner: Option<String>,
+    #[serde(default)]
+    pub directory_listed: bool,
     pub avatar_color: Option<String>,
 }
 

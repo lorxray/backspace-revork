@@ -92,6 +92,11 @@ impl VoiceRoster {
         }
     }
 
+    pub(crate) fn forget_space(&mut self, space: &str) {
+        self.replace_space(space, Snapshot::default());
+        self.channel_spaces.retain(|_, id| id != space);
+    }
+
     pub(crate) fn replace_space(&mut self, space: &str, snapshot: Snapshot) {
         self.channels.retain(|channel, _| {
             self.channel_spaces

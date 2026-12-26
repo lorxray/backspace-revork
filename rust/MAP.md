@@ -26,7 +26,13 @@ desktop client. [Decisions](DECISIONS.md) · [Glossary](GLOSSARY.md)
 | 5 | Session restoration, settings, responsive layout and speaking rings | Implemented for Windows. Session validated against Backspace after restart |
 | 5 | Chat GIF picker, animated GIF playback, and voice-channel GIFs | Implemented. Voice GIF topic format matches WebView. Search uses the server's Klipy configuration |
 | 5 | Voice call page and original Backspace sounds | Implemented. Voice artwork is visible only after joining its channel. Original cues decode and message playback was verified through Windows |
-| 5 | Stream preview and viewer controls | Selected-source live preview, in-app mini-player, adjacent voice chat, fullscreen, stream mute, and supported viewer quality selection implemented |
+| 5 | Stream preview and viewer controls | Live preview, mini-player, adjacent voice chat, fullscreen, stream mute, quality selection, zoom and pan implemented |
+| 5 | Account and privacy | Profile images, banner and avatar colors, local password rotation, discovery and activity controls tested against a loopback server |
+| 5 | Space discovery and management | Browse, public join, admission by request, owner title, visibility, channels, categories and leaving tested. External listings open the connection form |
+| 5 | Space settings | Space icon, color, 16:9 banner, member actions, owner transfer and deletion. The external listing switch follows the selected server’s discovery settings |
+| 5 | Navigation and folders | Alt+Left/Right, mouse history, role-colored chat names, unread badges and primary-server folder sync implemented |
+| 5 | Server settings | Administrators can edit registration, discovery, federation, support card and upload settings |
+| 5 | Visual comparison | Russian chat, account, privacy and three space settings views compared at 1200×800. Native font rasterization, icons and popup rendering still differ |
 | 5 | Windows autostart, unread badges, notification sound rules | Implemented |
 | 5 | Global shortcuts, tray, native notifications, deep links, updates and packaging | Implemented for Windows. Tests exercise deep-link forwarding, native asset selection and updater rollback |
 

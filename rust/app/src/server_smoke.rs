@@ -11,6 +11,24 @@ pub(crate) fn required_env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("set {name} for the isolated server test"))
 }
 
+pub(crate) fn fixture_user(peer: bool) -> App {
+    let mut app = App::new(&egui::Context::default()).unwrap();
+    app.server = required_env("BACKSPACE_NATIVE_TEST_ORIGIN");
+    assert!(app.server.starts_with("http://127.0.0.1:"));
+    let prefix = if peer {
+        "BACKSPACE_NATIVE_TEST_PEER"
+    } else {
+        "BACKSPACE_NATIVE_TEST"
+    };
+    app.username = required_env(&format!("{prefix}_USERNAME"));
+    app.password = required_env(&format!("{prefix}_PASSWORD"));
+    app.login();
+    wait_for(&mut app, &mut HashSet::new(), "fixture user", |app, _| {
+        app.socket_ready && !app.loading_channels
+    });
+    app
+}
+
 pub(crate) fn wait_for(
     app: &mut App,
     socket_messages: &mut HashSet<String>,

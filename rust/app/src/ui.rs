@@ -17,7 +17,7 @@ pub(crate) const DANGER: Color32 = rgb(0xfca5a5);
 pub(crate) const ONLINE: Color32 = rgb(0x86efac);
 pub(crate) const SECONDARY: Color32 = rgb(0xa0a0aa);
 pub(crate) const TEXT: Color32 = rgb(0xefefef);
-const CHAT: Color32 = rgb(0x15151b);
+pub(crate) const CHAT: Color32 = rgb(0x13131a);
 const VOICE: Color32 = rgb(0x101015);
 const INPUT: Color32 = rgb(0x111118);
 const BORDER_SOFT: Color32 = rgb(0x2a2a36);
@@ -84,6 +84,15 @@ pub(crate) fn configure(ctx: &Context) {
     ctx.set_visuals(visuals);
     ctx.style_mut(|style| {
         style.spacing.item_spacing = vec2(8.0, 6.0);
+        style.visuals.window_corner_radius = 10.into();
+        style.visuals.menu_corner_radius = 8.into();
+        for widget in [
+            &mut style.visuals.widgets.inactive,
+            &mut style.visuals.widgets.hovered,
+            &mut style.visuals.widgets.active,
+        ] {
+            widget.corner_radius = 6.into();
+        }
         style.spacing.interact_size.y = 29.0;
         style
             .text_styles
@@ -120,12 +129,66 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     } else {
         20
     };
-    egui::SidePanel::left("backspace-navigation")
-        .resizable(true)
-        .default_width(ui_navigation::DEFAULT_WIDTH.min(nav_max))
-        .width_range(nav_min..=nav_max)
-        .frame(Frame::NONE.fill(BASE))
-        .show(ctx, |ui| ui_navigation::render(ui, app));
+    let drawer = egui::Id::new("compact-navigation");
+    if width < 420.0 {
+        egui::TopBottomPanel::top("compact-menu")
+            .frame(Frame::NONE.fill(BASE))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if crate::ui_style::icon_button(
+                        ui,
+                        crate::ui_style::Icon::Menu,
+                        "Меню",
+                        [32.0, 30.0],
+                        true,
+                    )
+                    .clicked()
+                    {
+                        ui.data_mut(|d| d.insert_temp(drawer, true));
+                    }
+                    ui.label(RichText::new("Backspace").font(semibold(14.0)));
+                });
+            });
+        if ctx.data(|d| d.get_temp::<bool>(drawer).unwrap_or_default()) {
+            let before = (
+                app.channel_selection,
+                app.space_selection,
+                app.settings_page,
+                app.explore.open,
+                app.space_action.is_some(),
+                app.viewing_voice,
+            );
+            let area = ctx.available_rect();
+            let dialog = egui::Modal::new(drawer)
+                .frame(Frame::NONE.fill(BASE))
+                .show(ctx, |ui| {
+                    ui.set_width(area.width().min(312.0));
+                    ui.set_height((area.height() - 10.0).max(64.0));
+                    ui_navigation::render(ui, app);
+                });
+            if dialog.should_close()
+                || before
+                    != (
+                        app.channel_selection,
+                        app.space_selection,
+                        app.settings_page,
+                        app.explore.open,
+                        app.space_action.is_some(),
+                        app.viewing_voice,
+                    )
+            {
+                ctx.data_mut(|d| d.remove::<bool>(drawer));
+            }
+        }
+    } else {
+        egui::SidePanel::left("backspace-navigation")
+            .resizable(true)
+            .show_separator_line(false)
+            .default_width(ui_navigation::DEFAULT_WIDTH.min(nav_max))
+            .width_range(nav_min..=nav_max)
+            .frame(Frame::NONE.fill(BASE))
+            .show(ctx, |ui| ui_navigation::render(ui, app));
+    }
 
     let voice_page = app.viewing_voice && app.voice_channel.is_some();
     let friends_page = app.chat_kind == ChatKind::Direct && app.selected_channel.is_none();
@@ -140,9 +203,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     } else if app.preferences.members
         && !app.voice_chat_visible()
         && can_show_members(ctx)
-        && app.chat_kind == ChatKind::Channel
-        && app.selected_space.is_some()
-        && (!voice_page || app.voice_is_space())
+        && (app.chat_kind == ChatKind::Direct || app.selected_space.is_some())
     {
         egui::SidePanel::right("backspace-members")
             .exact_width(ui_roster::WIDTH)
@@ -155,7 +216,11 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                     rect.y_range(),
                     Stroke::new(1.0_f32, BORDER),
                 );
-                ui_roster::render(ui, app);
+                if app.chat_kind == ChatKind::Direct {
+                    ui_roster::direct(ui, app);
+                } else {
+                    ui_roster::render(ui, app);
+                }
             });
     }
 
@@ -173,6 +238,8 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 .x_range();
             if voice_page {
                 ui_voice::header(ui, app);
+            } else if app.explore.open {
+                crate::explore::header(ui, app);
             } else if friends_page {
                 crate::ui_friends::header(ui, app);
             } else {
@@ -188,6 +255,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             .show(ctx, |ui| ui_voice::controls(ui, app));
     } else if app.selected_channel.is_some() {
         egui::TopBottomPanel::bottom("backspace-composer")
+            .show_separator_line(false)
             .frame(Frame::NONE.fill(CHAT))
             .show(ctx, |ui| ui_chat::composer(ui, app));
     }
@@ -205,6 +273,8 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 ui_stream::full(ui, app);
             } else if voice_page {
                 ui_voice::participants(ui, app);
+            } else if app.explore.open {
+                crate::explore::body(ui, app);
             } else if friends_page {
                 crate::ui_friends::body(ui, app);
             } else {
@@ -473,6 +543,16 @@ pub(crate) fn initials(name: &str) -> String {
 pub(crate) fn user_avatar(ui: &mut Ui, app: &App, user: &User, size: f32) -> egui::Response {
     let origin = user.delivered_by.as_ref();
     let user = app.current_profile(user);
+    avatar_at(ui, app, user, size, origin)
+}
+
+pub(crate) fn avatar_at(
+    ui: &mut Ui,
+    app: &App,
+    user: &User,
+    size: f32,
+    origin: Option<&url::Url>,
+) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::hover());
     if ui.is_rect_visible(rect) {
         let corner = (size / 2.0) as u8;
@@ -482,20 +562,24 @@ pub(crate) fn user_avatar(ui: &mut Ui, app: &App, user: &User, size: f32) -> egu
         }) {
             paint_avatar_texture(ui, &texture, rect, corner);
         } else {
-            const PALETTE: [[u32; 2]; 7] = [
-                [0x059669, 0x10b981],
-                [0x3b82f6, 0x6366f1],
-                [0xa78bfa, 0xc084fc],
-                [0xf97316, 0xef4444],
-                [0xf43f5e, 0xec4899],
-                [0x14b8a6, 0x06b6d4],
-                [0xf59e0b, 0xeab308],
-            ];
-            let colors = PALETTE[color_index(&user.id, user.avatar_color.as_deref())].map(rgb);
+            let colors = avatar_gradient(&user.id, user.avatar_color.as_deref());
             gradient_avatar(ui, rect, corner, initials(display_name(user)), colors);
         }
     }
     response
+}
+
+pub(crate) fn avatar_gradient(id: &str, color: Option<&str>) -> [Color32; 2] {
+    const PALETTE: [[u32; 2]; 7] = [
+        [0x059669, 0x10b981],
+        [0x3b82f6, 0x6366f1],
+        [0xa78bfa, 0xc084fc],
+        [0xf97316, 0xef4444],
+        [0xf43f5e, 0xec4899],
+        [0x14b8a6, 0x06b6d4],
+        [0xf59e0b, 0xeab308],
+    ];
+    PALETTE[color_index(id, color)].map(rgb)
 }
 
 pub(crate) fn space_gradient(id: &str, color: Option<&str>) -> [Color32; 2] {
@@ -543,7 +627,7 @@ pub(crate) fn gradient_avatar(
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        semibold(rect.height() * 0.37),
+        semibold(rect.height() * 0.4),
         Color32::WHITE,
     );
 }
@@ -573,4 +657,53 @@ pub(crate) fn plain_enter(ui: &Ui) -> bool {
                 )
             })
     })
+}
+
+#[cfg(test)]
+#[test]
+fn settings_and_navigation_stay_inside_narrow_windows() {
+    use crate::ui_settings::Page;
+    for (width, height) in [
+        (256., 168.),
+        (390., 360.),
+        (640., 420.),
+        (940., 630.),
+        (1200., 800.),
+    ] {
+        let ctx = Context::default();
+        let mut app = App::new(&ctx).unwrap();
+        app.session = Some(crate::api::Session {
+            origin: url::Url::parse("http://127.0.0.1").unwrap(),
+            token: String::new(),
+            user: serde_json::from_str(r#"{"id":"1","username":"fixture"}"#).unwrap(),
+        });
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(width, height));
+        for page in [
+            Page::Account,
+            Page::Privacy,
+            Page::Appearance,
+            Page::Keybinds,
+        ] {
+            app.settings_page = Some(page);
+            for _ in 0..3 {
+                let _ = ctx.run(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ctx| {
+                        render(ctx, &mut app);
+                        crate::ui_settings::render(ctx, &mut app);
+                    },
+                );
+            }
+            let modal = ctx
+                .memory(|m| m.area_rect(egui::Id::new("native-user-settings")))
+                .unwrap();
+            assert!(
+                screen.expand(2.).contains_rect(modal),
+                "settings {modal:?} overflow {screen:?}"
+            );
+        }
+    }
 }

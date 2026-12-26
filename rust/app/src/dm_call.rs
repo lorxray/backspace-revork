@@ -338,6 +338,17 @@ impl App {
         true
     }
 
+    pub(crate) fn start_video_call(&mut self) {
+        if !self.can_start_dm_call() {
+            return;
+        }
+        self.start_dm_call();
+        if let State::Outgoing { dm_channel_id } = &self.dm_call {
+            // The camera is published only after the user picks a device.
+            self.video_call = Some(dm_channel_id.clone());
+        }
+    }
+
     pub(crate) fn start_dm_call(&mut self) {
         if !self.can_start_dm_call() {
             return;
@@ -345,6 +356,7 @@ impl App {
         let Some(id) = self.selected_channel.clone() else {
             return;
         };
+        self.video_call = None;
         if self.request_dm_call(
             &id,
             Command::Start {

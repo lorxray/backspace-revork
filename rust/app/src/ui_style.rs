@@ -9,7 +9,7 @@ pub(crate) const PANEL: Color32 = Color32::from_rgb(18, 18, 25);
 pub(crate) const CARD: Color32 = Color32::from_rgb(26, 26, 36);
 pub(crate) const ELEVATED: Color32 = Color32::from_rgb(36, 36, 47);
 pub(crate) const BORDER: Color32 = Color32::from_rgb(43, 43, 55);
-pub(crate) const MUTED: Color32 = Color32::from_rgb(100, 100, 116);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(93, 93, 107);
 
 pub(crate) fn modal_frame(ctx: &egui::Context) -> Frame {
     Frame::popup(&ctx.style())
@@ -22,9 +22,21 @@ pub(crate) fn modal_frame(ctx: &egui::Context) -> Frame {
 #[derive(Clone, Copy)]
 pub(crate) enum Icon {
     Close,
+    Search,
+    Transfers,
+    Bell,
+    MutedBell,
+    Add,
+    Join,
+    Compass,
+    Smile,
+    Reply,
+    More,
+    Menu,
     Edit,
     Trash,
     Up,
+    Down,
     Right,
     Clock,
     Chat,
@@ -48,6 +60,11 @@ pub(crate) fn icon_button(
     }
     let color = if response.hovered() || response.has_focus() {
         TEXT
+    } else if matches!(
+        icon,
+        Icon::Search | Icon::Bell | Icon::MutedBell | Icon::Transfers | Icon::Smile | Icon::Add
+    ) {
+        Color32::from_rgb(92, 92, 104)
     } else {
         SECONDARY
     };
@@ -72,10 +89,97 @@ pub(crate) fn paint_icon(ui: &Ui, center: Pos2, icon: Icon, color: Color32) {
         ));
     };
     match icon {
+        Icon::Transfers => {
+            line(&[(0.0, -7.0), (0.0, 3.0)]);
+            line(&[(-3.6, -0.5), (0.0, 3.0), (3.6, -0.5)]);
+            line(&[(-7.0, 5.0), (-7.0, 7.0), (7.0, 7.0), (7.0, 5.0)]);
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(-1.6, -1.6), 5.5, Stroke::new(1.9_f32, color));
+            painter.line_segment([p(2.4, 2.4), p(7.5, 7.5)], Stroke::new(2.2_f32, color));
+        }
+        Icon::Add => {
+            painter.circle_filled(center, 8.5, color);
+            let cut = Stroke::new(1.8_f32, crate::ui::SIDEBAR);
+            painter.line_segment([p(-4.3, 0.0), p(4.3, 0.0)], cut);
+            painter.line_segment([p(0.0, -4.3), p(0.0, 4.3)], cut);
+        }
+        Icon::Join => {
+            for x in [-1.0, 1.0] {
+                painter.add(egui::Shape::convex_polygon(
+                    vec![p(0.0, -8.5), p(x * 6.4, 7.5), p(0.0, 5.0)],
+                    color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        Icon::Compass => {
+            painter.circle_stroke(center, 7.7, stroke);
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(-4.6, 4.6), p(-1.5, -1.5), p(4.6, -4.6), p(1.5, 1.5)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(center, 1.0, crate::ui::SIDEBAR);
+        }
+        Icon::Bell | Icon::MutedBell => {
+            painter.circle_filled(p(0.0, -7.0), 1.6, color);
+            painter.rect_filled(
+                Rect::from_min_max(p(-5.3, -6.5), p(5.3, 4.0)),
+                CornerRadius {
+                    nw: 5,
+                    ne: 5,
+                    sw: 0,
+                    se: 0,
+                },
+                color,
+            );
+            painter.add(egui::Shape::convex_polygon(
+                vec![p(-5.3, 1.0), p(5.3, 1.0), p(7.4, 5.0), p(-7.4, 5.0)],
+                color,
+                Stroke::NONE,
+            ));
+            painter.circle_filled(p(0.0, 7.0), 1.65, color);
+            if matches!(icon, Icon::MutedBell) {
+                for (width, ink) in [(4.0_f32, crate::ui::SIDEBAR), (1.6_f32, color)] {
+                    painter.line_segment([p(-8.0, -8.0), p(8.0, 8.0)], Stroke::new(width, ink));
+                }
+            }
+        }
+        Icon::Smile => {
+            painter.circle_stroke(center, 8.0, stroke);
+            for x in [-2.7, 2.7] {
+                painter.circle_filled(p(x, -2.0), 1.1, color);
+            }
+            line(&[(-3.7, 1.6), (-2.0, 3.3), (0.0, 3.8), (2.0, 3.3), (3.7, 1.6)]);
+        }
+        Icon::Reply => line(&[
+            (-1.0, -6.0),
+            (-7.0, -1.0),
+            (-1.0, 4.0),
+            (-1.0, 1.0),
+            (3.0, 2.0),
+            (6.0, 5.0),
+            (5.0, 0.0),
+            (3.0, -2.0),
+            (-1.0, -3.0),
+            (-1.0, -6.0),
+        ]),
+        Icon::More => {
+            for x in [-5.0, 0.0, 5.0] {
+                painter.circle_filled(p(x, 0.0), 1.6, color);
+            }
+        }
+        Icon::Menu => {
+            for y in [-5.0, 0.0, 5.0] {
+                painter.line_segment([p(-7.0, y), p(7.0, y)], stroke);
+            }
+        }
         Icon::Close => {
             painter.line_segment([p(-5.0, -5.0), p(5.0, 5.0)], stroke);
             painter.line_segment([p(5.0, -5.0), p(-5.0, 5.0)], stroke);
         }
+        Icon::Down => line(&[(-3.0, -1.5), (0.0, 1.5), (3.0, -1.5)]),
         Icon::Up => line(&[(-2.7, 1.0), (0.0, -1.7), (2.7, 1.0)]),
         Icon::Right => line(&[(-1.4, -3.3), (2.0, 0.0), (-1.4, 3.3)]),
         Icon::Edit => {
@@ -203,4 +307,82 @@ pub(crate) fn percent_slider(ui: &mut Ui, value: &mut u16, max: u16) -> Response
         response
     })
     .inner
+}
+
+pub(crate) fn toggle(ui: &mut Ui, label: &str, value: &mut bool) -> bool {
+    toggle_detail(ui, label, None, value)
+}
+
+pub(crate) fn toggle_detail(
+    ui: &mut Ui,
+    label: &str,
+    description: Option<&str>,
+    value: &mut bool,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        if description.is_some() {
+            ui.spacing_mut().item_spacing.x = 16.0;
+        }
+        let text_width = (ui.available_width() - ui.spacing().item_spacing.x - 44.0).max(1.0);
+        let title = ui
+            .allocate_ui_with_layout(
+                vec2(text_width, 24.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(text_width);
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    let response = ui.add(
+                        egui::Label::new(RichText::new(label).font(semibold(14.0)))
+                            .wrap()
+                            .sense(egui::Sense::click()),
+                    );
+                    if let Some(description) = description {
+                        ui.label(RichText::new(description).size(12.0).color(MUTED));
+                    }
+                    response
+                },
+            )
+            .inner;
+        let (rect, mut response) = ui.allocate_exact_size(vec2(44.0, 24.0), egui::Sense::click());
+        if response.clicked() || title.clicked() {
+            *value = !*value;
+            response.mark_changed();
+            changed = true;
+        }
+        response.widget_info(|| {
+            WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), *value, label)
+        });
+        let p = ui.ctx().animate_bool(response.id, *value);
+        ui.painter().rect_filled(
+            rect,
+            12,
+            if *value {
+                ACCENT
+            } else {
+                Color32::from_rgb(58, 58, 68)
+            },
+        );
+        ui.painter().circle_filled(
+            rect.left_center() + vec2(12.0 + 20.0 * p, 0.0),
+            8.0,
+            Color32::WHITE,
+        );
+        if response.has_focus() {
+            outline(ui, rect.expand(2.0), 12.into(), TEXT);
+        }
+    });
+    changed
+}
+
+pub(crate) fn hash_glyph(ui: &Ui, center: Pos2, size: f32, color: Color32) {
+    let point = |x: f32, y: f32| center + vec2(x, y) * (size / 18.);
+    let stroke = Stroke::new(size / 9., color);
+    for side in [-1., 1.] {
+        let d = side * 4.;
+        ui.painter()
+            .line_segment([point(d + 1.5, -8.), point(d - 1.5, 8.)], stroke);
+        ui.painter()
+            .line_segment([point(-8. - d * 0.17, d), point(8. - d * 0.17, d)], stroke);
+    }
 }

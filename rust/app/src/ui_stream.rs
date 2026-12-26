@@ -12,8 +12,71 @@ use crate::{
     voice::VideoPlayback,
 };
 
+#[derive(Clone, Copy)]
+pub(crate) struct Zoom {
+    scale: f32,
+    pan: Vec2,
+}
+
+impl Default for Zoom {
+    fn default() -> Self {
+        Self {
+            scale: 1.,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
+impl Zoom {
+    fn set(&mut self, scale: f32, anchor: Vec2) {
+        let scale = scale.clamp(1.0, 4.0);
+        self.pan = if scale == 1.0 {
+            Vec2::ZERO
+        } else {
+            anchor - (anchor - self.pan) * (scale / self.scale)
+        };
+        self.scale = scale;
+    }
+
+    fn fit(&mut self, bounds: Rect, original: Vec2) -> Rect {
+        let fit = (bounds.width() / original.x).min(bounds.height() / original.y);
+        let size = original * fit * self.scale;
+        let limit = ((size - bounds.size()) * 0.5).max(Vec2::ZERO);
+        self.pan = self.pan.clamp(-limit, limit);
+        Rect::from_center_size(bounds.center() + self.pan, size)
+    }
+
+    fn controls(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.;
+            if ui
+                .add_enabled(self.scale > 1., Button::new("−"))
+                .on_hover_text("Уменьшить")
+                .clicked()
+            {
+                self.set(self.scale - 0.25, Vec2::ZERO);
+            }
+            if ui
+                .button(format!("{:.0}%", self.scale * 100.))
+                .on_hover_text("Сбросить масштаб")
+                .clicked()
+            {
+                *self = Self::default();
+            }
+            if ui
+                .add_enabled(self.scale < 4., Button::new("+"))
+                .on_hover_text("Увеличить")
+                .clicked()
+            {
+                self.set(self.scale + 0.25, Vec2::ZERO);
+            }
+        });
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Viewer {
+    pub(crate) zoom: Zoom,
     pub(crate) minimized: bool,
     pub(crate) fullscreen: bool,
     pub(crate) playback: VideoPlayback,
@@ -58,6 +121,7 @@ pub(crate) fn full(ui: &mut Ui, app: &mut App) {
         if ui.button(label).clicked() {
             app.set_stream_fullscreen(!app.stream_viewer.fullscreen);
         }
+        app.stream_viewer.zoom.controls(ui);
         if stream {
             ui.toggle_value(&mut app.stream_viewer.playback.mute_stream, "Без звука")
                 .on_hover_text("Отключить звук этой трансляции");
@@ -130,6 +194,7 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
                             .on_hover_text("Открыть трансляцию")
                             .clicked()
                         {
+                            app.explore.open = false;
                             app.viewing_voice = true;
                         }
                         if ui
@@ -164,14 +229,61 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
 
 fn picture(ui: &mut Ui, app: &mut App, size: Vec2, mini: bool) {
     let size = size.max(Vec2::ZERO);
-    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    if size.min_elem() <= 0. {
+        return;
+    }
+    let (rect, response) = ui.allocate_exact_size(
+        size,
+        if mini {
+            Sense::hover()
+        } else {
+            Sense::click_and_drag()
+        },
+    );
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 5, Color32::from_rgb(12, 12, 17));
-    if let Some(texture) = texture(ui.ctx(), app) {
-        let original = texture.size_vec2();
-        let scale = (rect.width() / original.x).min(rect.height() / original.y);
-        let image_rect = Rect::from_center_size(rect.center(), original * scale);
-        egui::Image::new(texture).paint_at(ui, image_rect);
+    if let Some(texture) = texture(ui.ctx(), app).cloned() {
+        if !mini && response.double_clicked() {
+            app.set_stream_fullscreen(!app.stream_viewer.fullscreen);
+        }
+        let mut preview = Zoom::default();
+        let zoom = if mini {
+            &mut preview
+        } else {
+            &mut app.stream_viewer.zoom
+        };
+        if !mini {
+            if let Some(pointer) = response.hover_pos() {
+                let scroll = ui.input_mut(|input| {
+                    if input.modifiers.ctrl || input.modifiers.command {
+                        return 0.;
+                    }
+                    std::mem::take(&mut input.smooth_scroll_delta.y)
+                });
+                if scroll != 0.0 {
+                    zoom.set(
+                        zoom.scale * (scroll.clamp(-100., 100.) * 0.002).exp(),
+                        pointer - rect.center(),
+                    );
+                }
+            }
+            if zoom.scale > 1.0 {
+                zoom.pan += response.drag_delta();
+                let cursor = if response.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                };
+                response.on_hover_and_drag_cursor(cursor);
+            }
+        }
+        let image_rect = zoom.fit(rect, texture.size_vec2());
+        painter.image(
+            texture.id(),
+            image_rect,
+            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.)),
+            Color32::WHITE,
+        );
         return;
     }
 
@@ -225,4 +337,27 @@ fn texture<'a>(ctx: &egui::Context, app: &'a mut App) -> Option<&'a egui::Textur
         view.texture_revision = frame.revision;
     }
     view.texture.as_ref()
+}
+
+#[cfg(test)]
+#[test]
+fn stream_zoom_keeps_focus_clamps_drag_and_resets() {
+    let mut zoom = Zoom::default();
+    let bounds = Rect::from_min_size(egui::Pos2::ZERO, vec2(640., 480.));
+    let video = vec2(1920., 1080.);
+    let original = zoom.fit(bounds, video);
+    assert_eq!(original.size(), vec2(640., 360.));
+    zoom.set(2., vec2(64., 24.));
+    assert_eq!(
+        zoom.fit(bounds, video).center(),
+        bounds.center() - vec2(64., 24.)
+    );
+    zoom.pan = vec2(4000., -4000.);
+    let dragged = zoom.fit(bounds, video);
+    assert_eq!(dragged.left(), bounds.left());
+    assert_eq!(dragged.bottom(), bounds.bottom());
+    zoom.set(8., Vec2::ZERO);
+    assert_eq!(zoom.scale, 4.);
+    zoom.set(0., vec2(40., 100.));
+    assert_eq!(zoom.fit(bounds, video), original);
 }

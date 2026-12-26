@@ -146,6 +146,7 @@ impl State {
 }
 
 enum Action {
+    Jump,
     Reply,
     Edit,
     Delete,
@@ -240,6 +241,15 @@ impl App {
         };
         let access = Access::new(self, message);
         match selected.action {
+            Action::Jump => {
+                if let Some(target) = message
+                    .reply_to_id
+                    .clone()
+                    .filter(|id| !self.deleted_messages.contains(id))
+                {
+                    self.jump_to_message(target);
+                }
+            }
             Action::Reply if access.reply => {
                 let author = message
                     .user
@@ -476,10 +486,8 @@ pub(crate) fn reply_composer(ui: &mut Ui, app: &mut App) -> bool {
     std::mem::take(&mut app.message_actions.focus_composer)
 }
 
-pub(crate) fn reply_quote(ui: &mut Ui, app: &App, message: &ChatMessage) {
-    let Some(id) = &message.reply_to_id else {
-        return;
-    };
+pub(crate) fn reply_quote(ui: &mut Ui, app: &App, message: &ChatMessage) -> Option<RowAction> {
+    let id = message.reply_to_id.as_ref()?;
     let source = app.messages.iter().find(|row| &row.id == id);
     let detail = source
         .map(|row| (row.user.as_ref(), Some(row.content.as_str())))
@@ -502,7 +510,19 @@ pub(crate) fn reply_quote(ui: &mut Ui, app: &App, message: &ChatMessage) {
             )
         },
     );
-    ui.add(Label::new(RichText::new(label).size(12.0).color(SECONDARY)).truncate());
+    let label = Label::new(RichText::new(label).size(12.0).color(SECONDARY)).truncate();
+    if detail.is_none() {
+        ui.add(label);
+        return None;
+    }
+    ui.add(label.sense(egui::Sense::click()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Перейти к сообщению")
+        .clicked()
+        .then(|| RowAction {
+            id: message.id.clone(),
+            action: Action::Jump,
+        })
 }
 
 pub(crate) fn edited_indicator(ui: &mut Ui, message: &ChatMessage) {
@@ -553,6 +573,37 @@ pub(crate) fn reactions(ui: &mut Ui, app: &App, message: &ChatMessage) -> Option
                 let button = egui::Button::new(format!("{emoji} {count}")).selected(mine);
                 ui.add_enabled(enabled, button)
             };
+            let response = response.on_hover_ui(|ui| {
+                let mut people = Vec::new();
+                for reaction in message
+                    .reactions
+                    .iter()
+                    .filter(|entry| entry.emoji == emoji)
+                    .take(10)
+                {
+                    let id = reaction.user_id.as_str();
+                    let name = if Some(id) == viewer {
+                        "Вы"
+                    } else if app.chat_kind == ChatKind::Direct {
+                        app.direct
+                            .channels
+                            .iter()
+                            .find(|d| d.id == message.channel_id)
+                            .and_then(|d| d.members.iter().find(|m| m.id == id))
+                            .map_or(id, display_name)
+                    } else {
+                        app.space_details
+                            .as_ref()
+                            .and_then(|s| s.members.iter().find(|m| m.user_id == id))
+                            .map_or(id, |m| m.name())
+                    };
+                    people.push(name);
+                }
+                ui.label(people.join(", "));
+                if count > people.len() {
+                    ui.weak(format!("И ещё {}", count - people.len()));
+                }
+            });
             if response.clicked() {
                 action = Some(RowAction {
                     id: message.id.clone(),
@@ -576,9 +627,6 @@ pub(crate) fn row_menu(
     rect: egui::Rect,
 ) -> Option<RowAction> {
     let access = Access::new(app, message);
-    if !(access.reply || access.edit || access.delete || access.react) {
-        return None;
-    }
     let id = ui.make_persistent_id(("message-actions", &message.id));
     let mut action = None;
     let mut menu = |ui: &mut Ui| {
@@ -603,6 +651,14 @@ pub(crate) fn row_menu(
                 action = Some(Action::ChooseReaction);
             }
         }
+        if !message.content.is_empty() && ui.button("Копировать текст").clicked() {
+            ui.ctx().copy_text(message.content.clone());
+            ui.close();
+        }
+        if ui.button("Копировать ID сообщения").clicked() {
+            ui.ctx().copy_text(message.id.clone());
+            ui.close();
+        }
         if access.reply && ui.button("Ответить").clicked() {
             action = Some(Action::Reply);
         }
@@ -620,19 +676,67 @@ pub(crate) fn row_menu(
         rect.right_top() - egui::vec2(34.0, 0.0),
         egui::vec2(28.0, 22.0),
     );
+    let mut quick = None;
     let affordance = ui.interact(button, id.with("more"), egui::Sense::click());
-    if ui.rect_contains_pointer(rect)
+    let compact = rect.width() <= 479.0;
+    if compact
+        || ui.rect_contains_pointer(rect)
         || affordance.has_focus()
         || egui::Popup::menu(&affordance).is_open()
     {
-        ui.painter().rect_filled(button, 4, ui_style::CARD);
-        ui.painter().text(
+        use crate::ui_style::Icon;
+        let mut toolbar = button;
+        if !compact {
+            toolbar.min.x -= 28.0
+                * (u8::from(access.reply) + u8::from(access.react) + u8::from(access.edit)) as f32;
+        }
+        ui.painter()
+            .rect_filled(toolbar.expand(3.0), 7, ui_style::ELEVATED);
+        ui_style::paint_icon(
+            ui,
             button.center(),
-            egui::Align2::CENTER_CENTER,
-            "⋯",
-            egui::FontId::proportional(17.0),
-            SECONDARY,
+            Icon::More,
+            if affordance.hovered() {
+                crate::ui::TEXT
+            } else {
+                SECONDARY
+            },
         );
+        let mut target = button;
+        for (allowed, icon, label, command) in [
+            (access.edit, Icon::Edit, "Редактировать", Action::Edit),
+            (access.reply, Icon::Reply, "Ответить", Action::Reply),
+            (
+                access.react,
+                Icon::Smile,
+                "Добавить реакцию",
+                Action::ChooseReaction,
+            ),
+        ] {
+            if compact || !allowed {
+                continue;
+            }
+            target = target.translate(egui::vec2(-28.0, 0.0));
+            let hit = ui
+                .interact(target, id.with(label), egui::Sense::click())
+                .on_hover_text(label);
+            if hit.hovered() {
+                ui.painter().rect_filled(target, 4, ui_style::BORDER);
+            }
+            ui_style::paint_icon(
+                ui,
+                target.center(),
+                icon,
+                if hit.hovered() {
+                    crate::ui::TEXT
+                } else {
+                    SECONDARY
+                },
+            );
+            if hit.clicked() {
+                quick = Some(command);
+            }
+        }
         affordance.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Действия с сообщением")
         });
@@ -647,7 +751,7 @@ pub(crate) fn row_menu(
     egui::Popup::menu(&affordance)
         .open_memory(open)
         .show(&mut menu);
-    action.map(|action| RowAction {
+    action.or(quick).map(|action| RowAction {
         id: message.id.clone(),
         action,
     })

@@ -4,7 +4,8 @@ The Windows x64 client is at 1.12.1. The [migration map](MAP.md) tracks feature
 coverage. The [app guide](app/README.md) has the Windows package command,
 controls and fixture configuration.
 
-The Windows candidate passed 44 Rust tests and 20 integration scenarios.
+The Windows candidate passed 53 Rust tests, 24 server integration scenarios
+and two Windows capture tests using a synthetic window and process audio.
 The Backspace 1.12.1 and LiveKit 1.9.11 fixtures exercised peer sign-in,
 server-scoped messaging, federated friends and calls, role and permission
 changes, and changes to a live screen share. Independent Chromium and native
@@ -14,6 +15,16 @@ Windows single-instance forwarding and rollback after replacing the executable.
 An interactive Windows run still needs to cover physical devices, notification
 activation and global shortcuts. The GitHub updater can be tried with a
 published native portable asset and its matching checksum.
+
+The current pass adds space discovery, request review, channel and category
+editing, a synchronized space rail, account images and privacy controls.
+Folder writes go to the primary session. An external directory entry opens
+the connection form and does not send credentials to a listed server.
+The Russian chat, account, privacy, space overview, discovery and members
+views were compared on the same synthetic data at 1200×800. Space edits
+include icon and banner changes, directory controls, ownership transfer and
+deletion. Other languages, advanced administration and
+the full set of WebView dialogs still need a separate comparison.
 
 The text workflow and voice room lifecycle have been tested against a loopback
 Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two
@@ -47,7 +58,8 @@ An integration test sees a participant and their uploaded avatar before joining
 voice, then sees their deafen and leave updates.
 
 The native client shows a speaking ring around participants in its current
-call. User settings contain account, appearance, and audio pages. The zoom and
+call. Settings also cover privacy, peer connections, shortcuts, desktop
+integration and a server settings page for administrators. The zoom and
 audio device choices are stored locally, and the session token is encrypted by
 Windows DPAPI and validated against the stored server on restart.
 

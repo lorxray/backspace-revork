@@ -122,7 +122,55 @@ pub(crate) fn available(app: &App, member: &Member) -> bool {
     !app.loading_space_details && Capabilities::for_member(details, &session.user, member).is_some()
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum MemberAction {
+    Manage,
+    Kick,
+    Ban,
+}
+
+pub(crate) fn member_controls(ui: &mut Ui, app: &App, member: &Member) -> Option<MemberAction> {
+    let access = Capabilities::for_member(
+        app.space_details.as_ref()?,
+        &app.space_session()?.user,
+        member,
+    )?;
+    ui.spacing_mut().item_spacing.x = 18.;
+    for (permission, label, action) in [
+        (BAN_MEMBERS, "Заблокировать", MemberAction::Ban),
+        (KICK_MEMBERS, "Исключить", MemberAction::Kick),
+    ] {
+        if access.allowed(permission)
+            && ui
+                .add(egui::Button::new(RichText::new(label).color(DANGER).size(12.)).frame(false))
+                .clicked()
+        {
+            return Some(action);
+        }
+    }
+    None
+}
+
 impl App {
+    pub(crate) fn confirm_member_action(&mut self, user: String, action: MemberAction) {
+        if self.moderation.busy {
+            return;
+        }
+        self.open_moderation(user.clone());
+        if self
+            .moderation
+            .target
+            .as_ref()
+            .is_some_and(|t| t.user == user)
+        {
+            self.moderation.action = match action {
+                MemberAction::Manage => None,
+                MemberAction::Kick => Some(Action::Kick),
+                MemberAction::Ban => Some(Action::Ban),
+            };
+        }
+    }
+
     pub(crate) fn open_moderation(&mut self, user: String) {
         let Some(details) = &self.space_details else {
             return;

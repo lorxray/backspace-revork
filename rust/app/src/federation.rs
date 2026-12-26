@@ -845,7 +845,7 @@ impl App {
         });
     }
 
-    fn remote_form(&mut self, origin: &str) {
+    pub(crate) fn remote_form(&mut self, origin: &str) {
         self.federation.address = origin.to_owned();
         self.federation.username = self
             .federation
@@ -969,6 +969,8 @@ impl App {
         self.unread_counts.retain(|channel, _| !owns(channel));
         self.requested_reads.retain(|channel, _| !owns(channel));
         self.updated_profiles.retain(|user, _| !owns(user));
+        self.activities
+            .retain(|key, _| scoped_parts(key).is_none_or(|(server, _)| server != origin.as_str()));
         self.notifications.drop_origin(origin);
         self.direct.remove_origin(origin);
         if self.selected_space.as_deref().is_some_and(owns) {
@@ -1138,9 +1140,11 @@ impl App {
             .expect("validated remote peer");
         match event {
             socket::Event::Ready {
+                layout: _,
                 commands,
                 reads,
                 unread,
+                activities,
                 voice,
                 spaces,
             } => {
@@ -1167,7 +1171,7 @@ impl App {
                         })
                     });
                 }
-                self.merge_socket_ready(Some(origin), unread, voice, spaces);
+                self.merge_socket_ready(Some(origin), unread, voice, spaces, activities);
                 if self.chat_kind == ChatKind::Direct || self.direct.has_loaded() {
                     self.load_direct_channels();
                 }
@@ -1215,6 +1219,30 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut App) {
     if !app.federation.open {
         return;
     }
+    let mut open = true;
+    egui::Window::new("Подключённые серверы")
+        .open(&mut open)
+        .resizable(true)
+        .default_width(430.0)
+        .show(ctx, |ui| {
+            connections(ui, app);
+        });
+    app.federation.open = open;
+    if !open {
+        app.federation.password.zeroize();
+    }
+}
+
+pub(crate) fn clear_password(app: &mut App) {
+    app.federation.password.zeroize();
+}
+
+pub(crate) fn connections(ui: &mut egui::Ui, app: &mut App) {
+    if let Some(session) = &app.session {
+        ui.label(egui::RichText::new("Домашний сервер").strong());
+        ui.label(session.origin.as_str());
+        ui.separator();
+    }
     enum Action {
         Connect,
         Resume(String),
@@ -1222,98 +1250,81 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut App) {
         Form(String),
     }
     let mut action = None;
-    let mut open = true;
-    egui::Window::new("Подключённые серверы")
-        .open(&mut open)
-        .resizable(true)
-        .default_width(430.0)
-        .show(ctx, |ui| {
-            let state = &mut app.federation;
-            egui::ScrollArea::vertical()
-                .max_height(240.0)
-                .show(ui, |ui| {
-                    for (origin, peer) in &state.peers {
-                        ui.group(|ui| {
-                            ui.label(egui::RichText::new(&peer.label).strong())
-                                .on_hover_text(origin);
-                            if !peer.username.is_empty() {
-                                ui.label(&peer.username);
-                            }
-                            if let Some(error) = &peer.error {
-                                ui.colored_label(crate::ui::DANGER, error);
-                            }
-                            ui.horizontal(|ui| {
-                                if peer.session.is_some() {
-                                    ui.label(if peer.reads.is_some() {
-                                        "Подключён"
-                                    } else {
-                                        "Соединение…"
-                                    });
-                                    if ui.button("Отключить").clicked() {
-                                        action = Some(Action::Disconnect(origin.clone()));
-                                    }
-                                } else if peer.token.is_some() && ui.button("Подключить").clicked()
-                                {
-                                    action = Some(Action::Resume(origin.clone()));
-                                }
-                                if peer.session.is_none() && ui.button("Войти заново").clicked()
-                                {
-                                    action = Some(Action::Form(origin.clone()));
-                                }
-                            });
-                        });
+    let state = &mut app.federation;
+    egui::ScrollArea::vertical()
+        .max_height(240.0)
+        .show(ui, |ui| {
+            for (origin, peer) in &state.peers {
+                ui.group(|ui| {
+                    ui.label(egui::RichText::new(&peer.label).strong())
+                        .on_hover_text(origin);
+                    if !peer.username.is_empty() {
+                        ui.label(&peer.username);
                     }
+                    if let Some(error) = &peer.error {
+                        ui.colored_label(crate::ui::DANGER, error);
+                    }
+                    ui.horizontal(|ui| {
+                        if peer.session.is_some() {
+                            ui.label(if peer.reads.is_some() {
+                                "Подключён"
+                            } else {
+                                "Соединение…"
+                            });
+                            if ui.button("Отключить").clicked() {
+                                action = Some(Action::Disconnect(origin.clone()));
+                            }
+                        } else if peer.token.is_some() && ui.button("Подключить").clicked()
+                        {
+                            action = Some(Action::Resume(origin.clone()));
+                        }
+                        if peer.session.is_none() && ui.button("Войти заново").clicked()
+                        {
+                            action = Some(Action::Form(origin.clone()));
+                        }
+                    });
                 });
-            ui.separator();
-            ui.add_enabled_ui(!state.pending, |ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.address)
-                        .hint_text("Адрес сервера Backspace"),
-                );
-                if ui
-                    .checkbox(
-                        &mut state.explicit_login,
-                        "Войти с учётной записью этого сервера",
-                    )
-                    .changed()
-                {
-                    state.password.zeroize();
-                }
-                if state.explicit_login {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut state.username)
-                            .hint_text("Имя пользователя"),
-                    );
-                }
-                ui.add(
-                    egui::TextEdit::singleline(&mut state.password)
-                        .password(true)
-                        .hint_text(if state.explicit_login {
-                            "Пароль этого сервера"
-                        } else {
-                            "Пароль домашнего сервера"
-                        }),
-                );
-                let valid = !state.address.trim().is_empty()
-                    && !state.password.is_empty()
-                    && (!state.explicit_login || !state.username.trim().is_empty());
-                if ui
-                    .add_enabled(valid, egui::Button::new("Подключить сервер"))
-                    .clicked()
-                {
-                    action = Some(Action::Connect);
-                }
-            });
-            if state.pending {
-                ui.spinner();
-            }
-            if let Some(error) = &state.error {
-                ui.colored_label(crate::ui::DANGER, error);
             }
         });
-    app.federation.open = open;
-    if !open {
-        app.federation.password.zeroize();
+    ui.separator();
+    ui.add_enabled_ui(!state.pending, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut state.address).hint_text("Адрес сервера Backspace"));
+        if ui
+            .checkbox(
+                &mut state.explicit_login,
+                "Войти с учётной записью этого сервера",
+            )
+            .changed()
+        {
+            state.password.zeroize();
+        }
+        if state.explicit_login {
+            ui.add(egui::TextEdit::singleline(&mut state.username).hint_text("Имя пользователя"));
+        }
+        ui.add(
+            egui::TextEdit::singleline(&mut state.password)
+                .password(true)
+                .hint_text(if state.explicit_login {
+                    "Пароль этого сервера"
+                } else {
+                    "Пароль домашнего сервера"
+                }),
+        );
+        let valid = !state.address.trim().is_empty()
+            && !state.password.is_empty()
+            && (!state.explicit_login || !state.username.trim().is_empty());
+        if ui
+            .add_enabled(valid, egui::Button::new("Подключить сервер"))
+            .clicked()
+        {
+            action = Some(Action::Connect);
+        }
+    });
+    if state.pending {
+        ui.spinner();
+    }
+    if let Some(error) = &state.error {
+        ui.colored_label(crate::ui::DANGER, error);
     }
     match action {
         Some(Action::Connect) => app.connect_remote(),

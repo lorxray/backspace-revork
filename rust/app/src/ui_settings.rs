@@ -5,7 +5,7 @@ use eframe::egui::{
 
 use crate::{
     App,
-    ui::{ACCENT, DANGER, SECONDARY, TEXT, display_name, semibold, user_avatar},
+    ui::{DANGER, SECONDARY, TEXT, display_name, semibold},
     ui_audio_devices::Scope,
     ui_style::{self, Icon},
 };
@@ -15,15 +15,23 @@ pub(crate) enum Page {
     Account,
     Appearance,
     Voice,
+    Privacy,
+    Connections,
+    Keybinds,
     Desktop,
+    Instance,
 }
 
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Account => "Моя учётная запись",
-            Self::Appearance => "Внешний вид",
-            Self::Voice => "Голос",
+            Self::Account => "Учётная запись",
+            Self::Appearance => "Оформление",
+            Self::Voice => "Голос и видео",
+            Self::Privacy => "Приватность",
+            Self::Connections => "Подключения",
+            Self::Keybinds => "Горячие клавиши",
+            Self::Instance => "Сервер",
             Self::Desktop => "Приложение",
         }
     }
@@ -34,73 +42,218 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         return;
     };
     let available = ctx.content_rect().size();
-    let width = (available.x - 68.0).clamp(240.0, 800.0);
-    let height = (available.y - 66.0).clamp(174.0, 560.0);
-    let tabs = [Page::Account, Page::Appearance, Page::Voice, Page::Desktop];
-    let mut chosen = current;
+    let width = (available.x * 0.9).min(1152.0) - 2.0;
+    let height = available.y * 0.85 - 2.0;
+    let admin = app.session.as_ref().is_some_and(|s| s.user.is_admin);
+    let tabs = [
+        Page::Account,
+        Page::Appearance,
+        Page::Voice,
+        Page::Privacy,
+        Page::Connections,
+        Page::Keybinds,
+        Page::Desktop,
+        Page::Instance,
+    ];
+    let tabs = &tabs[..if admin { 8 } else { 7 }];
+    let mut chosen = if tabs.contains(&current) {
+        current
+    } else {
+        Page::Account
+    };
     let mut logout = false;
     let mut close = false;
     let previous = app.preferences.clone();
     let dialog = egui::Modal::new(Id::new("native-user-settings"))
-        .frame(ui_style::modal_frame(ctx))
+        .frame(
+            ui_style::modal_frame(ctx)
+                .fill(egui::Color32::from_rgb(18, 18, 24))
+                .inner_margin(Margin::ZERO)
+                .corner_radius(12)
+                .stroke(Stroke::new(1.0_f32, egui::Color32::from_white_alpha(14))),
+        )
         .show(ctx, |ui| {
             ui.set_width(width);
-            ui.spacing_mut().item_spacing = vec2(10.0, 9.0);
-            let top = ui.cursor().min.y;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Настройки пользователя").font(semibold(19.0)));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    close = ui_style::icon_button(ui, Icon::Close, "Закрыть", [29.0, 29.0], true)
-                        .clicked();
-                });
-            });
-            ui_style::rule(ui);
-            ui.add_space(5.0);
-            if width >= 570.0 {
-                let remaining = (height - (ui.cursor().min.y - top)).max(60.0);
-                let navigation_width = 180.0;
-                let page_width = width - navigation_width - ui.spacing().item_spacing.x;
-                ui.horizontal_top(|ui| {
-                    ui.allocate_ui_with_layout(
-                        vec2(navigation_width, remaining),
-                        Layout::top_down(Align::Min),
-                        |ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+            let area = ui.allocate_space(vec2(width, height)).1;
+            let wide = width >= 600.0;
+            let mut inner = area.shrink(16.0);
+            if wide {
+                let mut nav = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_size(inner.min, vec2(176.0, inner.height()))),
+                );
+                nav.spacing_mut().item_spacing = vec2(12.0, 12.0);
+                ScrollArea::vertical()
+                    .id_salt("settings-nav")
+                    .auto_shrink([false, false])
+                    .show(&mut nav, |ui| {
+                        if let Some(session) = &app.session {
+                            let user = &session.user;
                             Frame::NONE
-                                .fill(ui_style::CARD)
+                                .fill(egui::Color32::from_rgb(20, 20, 26))
+                                .stroke(Stroke::new(1.0_f32, egui::Color32::from_white_alpha(18)))
                                 .corner_radius(8)
-                                .inner_margin(Margin::same(8))
+                                .inner_margin(12)
                                 .show(ui, |ui| {
-                                    ui.set_width(164.0);
-                                    ui.spacing_mut().item_spacing.y = 4.0;
-                                    for page in tabs {
-                                        if page_button(ui, page, current == page) {
-                                            chosen = page;
-                                        }
-                                    }
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        crate::ui::avatar_at(
+                                            ui,
+                                            app,
+                                            user,
+                                            36.0,
+                                            Some(&session.origin),
+                                        );
+                                        ui.vertical(|ui| {
+                                            ui.spacing_mut().item_spacing.y = 1.0;
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(display_name(user))
+                                                        .font(semibold(14.0)),
+                                                )
+                                                .truncate(),
+                                            );
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(format!("@{}", user.username))
+                                                        .size(12.0)
+                                                        .color(SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        });
+                                    });
                                 });
-                        },
-                    );
-                    ui.allocate_ui_with_layout(
-                        vec2(page_width, remaining),
-                        Layout::top_down(Align::Min),
-                        |ui| {
-                            ui.set_width(page_width);
-                            content(ui, app, chosen, remaining, &mut logout);
-                        },
-                    );
-                });
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    for page in tabs {
-                        if ui_style::tab(ui, page.title(), current == page).clicked() {
-                            chosen = page;
                         }
-                    }
-                });
-                let remaining = (height - (ui.cursor().min.y - top)).max(60.0);
-                content(ui, app, chosen, remaining, &mut logout);
+                        Frame::NONE
+                            .fill(egui::Color32::from_rgb(20, 20, 26))
+                            .stroke(Stroke::new(1.0_f32, egui::Color32::from_white_alpha(18)))
+                            .corner_radius(8)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                for &page in tabs {
+                                    let section = match page {
+                                        Page::Account => Some("НАСТРОЙКИ ПОЛЬЗОВАТЕЛЯ"),
+                                        Page::Connections => Some("НАСТРОЙКИ ПРИЛОЖЕНИЯ"),
+                                        Page::Instance => Some("АДМИНИСТРИРОВАНИЕ"),
+                                        _ => None,
+                                    };
+                                    if let Some(label) = section {
+                                        if page != Page::Account {
+                                            ui.add_space(8.0);
+                                            ui_style::rule(ui);
+                                            ui.add_space(8.0);
+                                        }
+                                        let label = label.replace("НАСТРОЙКИ ", "НАСТРОЙКИ\n");
+                                        let (r, _) = ui.allocate_exact_size(
+                                            vec2(
+                                                ui.available_width(),
+                                                if label.contains('\n') { 38.0 } else { 24.0 },
+                                            ),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().text(
+                                            r.left_center() + vec2(12.0, 0.0),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            semibold(10.0),
+                                            ui_style::MUTED,
+                                        );
+                                    }
+                                    if page_button(ui, page, chosen == page) {
+                                        chosen = page;
+                                    }
+                                }
+                                ui.add_space(
+                                    (area.bottom() - ui.cursor().min.y - 111.0)
+                                        .clamp(8.0, (height - 64.0).max(8.0)),
+                                );
+                                ui_style::rule(ui);
+                                ui.add_space(8.0);
+                                Frame::NONE
+                                    .inner_margin(Margin {
+                                        left: 12,
+                                        right: 0,
+                                        top: 0,
+                                        bottom: 0,
+                                    })
+                                    .show(ui, |ui| {
+                                        logout = ui
+                                            .add(
+                                                Button::new(RichText::new("Выйти").color(DANGER))
+                                                    .min_size(vec2(60.0, 36.0))
+                                                    .frame(false),
+                                            )
+                                            .clicked();
+                                        ui.add_space(10.0);
+                                        ui.hyperlink_to(
+                                            RichText::new(concat!(
+                                                "‹ ›  Исходный код\n      (AGPL) · v",
+                                                env!("CARGO_PKG_VERSION")
+                                            ))
+                                            .size(12.0)
+                                            .color(ui_style::MUTED),
+                                            "https://github.com/lorxray/backspace-revork",
+                                        );
+                                    });
+                            });
+                    });
+                inner.min.x += if chosen == Page::Account {
+                    204.0
+                } else {
+                    208.0
+                };
+                inner.min.y += 10.0;
+                if inner.width() < 668.0 {
+                    inner.max.x -= 38.0;
+                }
+                if inner.width() > 592.0 {
+                    inner = Rect::from_center_size(inner.center(), vec2(592.0, inner.height()));
+                }
+            } else {
+                let mut nav = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                egui::ComboBox::from_id_salt("settings-compact-nav")
+                    .width((inner.width() - 42.0).min(260.0))
+                    .selected_text(chosen.title())
+                    .show_ui(&mut nav, |ui| {
+                        for &page in tabs {
+                            ui.selectable_value(&mut chosen, page, page.title());
+                        }
+                    });
+                inner.min.y += 40.0;
             }
+            inner.max.y = area.bottom();
+            let mut page = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+            page.set_clip_rect(inner.intersect(ui.clip_rect()));
+            page.spacing_mut().item_spacing = vec2(8.0, 13.0);
+            content(
+                &mut page,
+                app,
+                chosen,
+                inner.height().max(20.0),
+                &mut logout,
+            );
+            let close_rect =
+                Rect::from_min_size(area.right_top() + vec2(-48.0, 16.0), vec2(32.0, 32.0));
+            let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(close_rect));
+            corner.painter().circle_filled(
+                close_rect.center(),
+                16.0,
+                egui::Color32::from_rgb(28, 28, 37),
+            );
+            close = ui_style::icon_button(&mut corner, Icon::Close, "Закрыть", [32.0, 32.0], true)
+                .clicked();
         });
+    close |= dialog.should_close();
+    if current == Page::Account && (chosen != current || close) {
+        app.password_change.clear();
+    }
+    if current == Page::Connections && (chosen != current || close) {
+        crate::federation::clear_password(app);
+    }
     if app.preferences != previous {
         ctx.set_zoom_factor(f32::from(app.preferences.zoom) / 100.0);
         app.save_preferences();
@@ -110,7 +263,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     }
     if logout {
         app.logout();
-    } else if close || dialog.should_close() {
+    } else if close {
         app.settings_page = None;
     } else {
         if current != chosen && chosen == Page::Voice {
@@ -121,31 +274,40 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
 }
 
 fn page_button(ui: &mut Ui, page: Page, selected: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::click());
+    nav_button(ui, page.title(), selected)
+}
+
+pub(crate) fn nav_button(ui: &mut Ui, title: &str, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     if selected || response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 6, ui_style::ELEVATED);
-    }
-    if selected {
-        let marker = Rect::from_center_size(rect.left_center() + vec2(3.0, 0.0), vec2(2.0, 16.0));
-        ui.painter().rect_filled(marker, 1, ACCENT);
+        ui.painter().rect_filled(
+            rect,
+            6,
+            egui::Color32::from_white_alpha(if selected { 41 } else { 15 }),
+        );
     }
     ui.painter().text(
         rect.left_center() + vec2(11.0, 0.0),
         Align2::LEFT_CENTER,
-        page.title(),
-        semibold(13.0),
-        if selected { TEXT } else { SECONDARY },
+        title,
+        if selected {
+            semibold(14.0)
+        } else {
+            egui::FontId::proportional(14.0)
+        },
+        if selected { TEXT } else { ui_style::MUTED },
     );
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, page.title()));
+    response
+        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), selected, title));
     response.clicked()
 }
 
-fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+pub(crate) fn card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     Frame::NONE
-        .fill(ui_style::CARD)
-        .stroke(Stroke::new(1.0_f32, ui_style::BORDER))
+        .fill(egui::Color32::from_rgb(26, 26, 33))
+        .stroke(Stroke::new(1.0_f32, egui::Color32::from_white_alpha(13)))
         .corner_radius(9)
-        .inner_margin(Margin::symmetric(15, 12))
+        .inner_margin(Margin::symmetric(14, 14))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 9.0;
@@ -164,35 +326,19 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new(page.title()).font(semibold(22.0)));
-            ui.add_space(4.0);
+            ui.label(
+                RichText::new(if page == Page::Account {
+                    "Моя учётная запись"
+                } else {
+                    page.title()
+                })
+                .font(semibold(18.0)),
+            );
+            ui.add_space(11.0);
             match page {
                 Page::Account => {
-                    if let Some(session) = &app.session {
-                        let user = app.current_profile(&session.user);
-                        card(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                user_avatar(ui, app, user, 52.0);
-                                ui.vertical(|ui| {
-                                    ui.label(
-                                        RichText::new(display_name(user)).font(semibold(16.0)),
-                                    );
-                                    ui.label(
-                                        RichText::new(format!("@{}", user.username))
-                                            .color(SECONDARY),
-                                    );
-                                    ui.add(
-                                        egui::Label::new(
-                                            RichText::new(session.origin.as_str()).color(SECONDARY),
-                                        )
-                                        .truncate(),
-                                    )
-                                    .on_hover_text(session.origin.as_str());
-                                });
-                            });
-                        });
-                    }
-                    card(ui, |ui| crate::account::profile_editor(ui, app));
+                    crate::account::profile_editor(ui, app);
+                    crate::password::render(ui, app);
                     card(ui, |ui| {
                         card_title(ui, "Вход");
                         ui.checkbox(&mut app.preferences.remember, "Запоминать вход на этом ПК");
@@ -209,29 +355,46 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                     card(ui, |ui| {
                         card_title(ui, "Масштаб интерфейса");
                         ui.horizontal_wrapped(|ui| {
-                            for zoom in [75, 90, 100, 110, 125, 150] {
-                                if ui_style::tab(
-                                    ui,
-                                    &format!("{zoom}%"),
-                                    app.preferences.zoom == zoom,
-                                )
-                                .clicked()
-                                {
-                                    app.preferences.zoom = zoom;
-                                }
+                            egui::ComboBox::from_id_salt("scale")
+                                .selected_text(format!("{}%", app.preferences.zoom))
+                                .show_ui(ui, |ui| {
+                                    for zoom in [50, 75, 90, 100, 110, 125, 150, 175, 200, 225, 250]
+                                    {
+                                        ui.selectable_value(
+                                            &mut app.preferences.zoom,
+                                            zoom,
+                                            format!("{zoom}%"),
+                                        );
+                                    }
+                                });
+                            if ui.button("Сбросить").clicked() {
+                                app.preferences.zoom = 100;
                             }
                         });
                     });
                     card(ui, |ui| {
                         card_title(ui, "Оформление");
-                        ui.checkbox(
-                            &mut app.preferences.compact,
+                        ui_style::toggle(
+                            ui,
                             "Компактный список каналов и сообщений",
+                            &mut app.preferences.compact,
                         );
-                        ui.checkbox(&mut app.preferences.members, "Показывать список участников");
-                        ui.checkbox(&mut app.preferences.animate, "Воспроизводить анимацию GIF");
+                        ui_style::toggle(
+                            ui,
+                            "Показывать список участников",
+                            &mut app.preferences.members,
+                        );
+                        ui_style::toggle(
+                            ui,
+                            "Воспроизводить анимацию GIF",
+                            &mut app.preferences.animate,
+                        );
                     });
                 }
+                Page::Connections => card(ui, |ui| crate::federation::connections(ui, app)),
+                Page::Privacy => crate::account::privacy(ui, app),
+                Page::Keybinds => card(ui, |ui| crate::desktop::keybinds(ui, app)),
+                Page::Instance => crate::instance::render(ui, app),
                 Page::Desktop => card(ui, |ui| crate::desktop::render(ui, app)),
                 Page::Voice => {
                     card(ui, |ui| app.audio_settings(ui, Scope::All));

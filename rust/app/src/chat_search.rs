@@ -176,6 +176,11 @@ impl App {
         }
     }
 
+    pub(crate) fn jump_to_message(&mut self, target: String) {
+        self.open_chat_search();
+        self.request_chat_search(Request::Context(target));
+    }
+
     fn request_chat_search(&mut self, request: Request) {
         let session = self.chat_session().cloned();
         let (Some(search), Some(session), Some(channel)) = (

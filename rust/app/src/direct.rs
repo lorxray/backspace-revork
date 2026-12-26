@@ -10,6 +10,7 @@ use crate::{App, ChatKind, Update as AppUpdate};
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DirectChannel {
+    pub(crate) icon: Option<String>,
     pub(crate) id: String,
     pub(crate) name: Option<String>,
     pub(crate) owner_id: Option<String>,

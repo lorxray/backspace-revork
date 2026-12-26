@@ -227,6 +227,17 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         protocol::open_settings();
     }
     ui.separator();
+    state
+        .updater
+        .render(ui, app.runtime.handle(), app.voice_channel.is_some());
+    if let Some(error) = &state.error {
+        ui.label(RichText::new(error).color(DANGER));
+    }
+}
+
+pub(crate) fn keybinds(ui: &mut Ui, app: &mut App) {
+    let state = &mut app.desktop;
+    let preferences = &app.preferences.desktop;
     ui.label(RichText::new("Глобальные сочетания клавиш").font(semibold(16.0)));
     ui.label(
         RichText::new("Пример Ctrl+Alt+M. Оставьте поле пустым, чтобы снять назначение.")
@@ -263,9 +274,6 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         }
     }
     ui.separator();
-    state
-        .updater
-        .render(ui, app.runtime.handle(), app.voice_channel.is_some());
     if let Some(error) = &state.error {
         ui.label(RichText::new(error).color(DANGER));
     }

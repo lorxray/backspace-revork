@@ -18,13 +18,15 @@ with an existing Backspace account. The client opens text channels and supports
 message history and live messages. Enter sends and Shift+Enter inserts a line
 break. The application remembers the last server and local settings under
 `%LOCALAPPDATA%\BackspaceNative`. Windows DPAPI protects the saved session.
-Use **Настройки → Моя учётная запись** to turn off saved sign-in or sign out.
-Sign-in also offers registration on the selected server. Edit your display
-name, bio, and status under the account settings.
+Use **Настройки → Учётная запись** to sign out, turn off saved sign-in or
+change a local password. Sign-in also offers registration on the selected
+server. Edit your display name, bio, status, avatar and banner in the account
+settings. The image picker crops around the center and prepares a PNG before
+upload. **Приватность** controls profile discovery and activity visibility.
 
 The **Настройки → Приложение** page controls Windows autostart, closing to the
-tray, notification balloons, shortcuts, and registration for `backspace://`
-links. Clicking a message balloon opens its chat. Set a shortcut such as
+tray, notification balloons and registration for `backspace://`
+links. Clicking a message balloon opens its chat. In **Горячие клавиши**, set a shortcut such as
 `Ctrl+Alt+M` for a call action and apply it. Releasing the push-to-talk key
 combination mutes the microphone. Windows can associate
 links with Backspace Native through Default apps.
@@ -45,7 +47,7 @@ switch spaces or open direct messages. The channel sidebar shows categories
 and the header button toggles the member roster. Click a member for their
 profile or to start a direct chat. The native app bundles the same Inter
 typeface used by the Russian web UI.
-Under **Внешний вид**, select a zoom level from 75% to 150%, compact spacing,
+Under **Оформление**, choose a zoom level from 50% to 250%, compact spacing,
 member visibility, or GIF playback. Ctrl+Plus, Ctrl+Minus, and Ctrl+0 adjust
 zoom. The channel list uses a green ring around the avatar when a participant
 in the active voice room speaks.
@@ -55,17 +57,33 @@ deactivate playback from the call panel. The voice channel opens a call view
 with participant tiles and media controls. The voice dock reopens that view
 when a text channel is selected. The arrows next to the microphone and
 headphones open device controls. Adjust microphone volume and see its input
-level while it is active. **Настройки → Голос** also has Backspace sound
+level while it is active. **Настройки → Голос и видео** also has Backspace sound
 effects volume and a test cue. The
 call panel shows microphone permission and device errors. The channel sidebar
 shows participants and their uploaded avatars even before you join a voice
 channel. The chat icon in the voice channel row opens its text chat.
-The space rail can create a space or join by invite, and the menu next to a
-space title exposes creation of channels and categories and copying invite
-links when the server grants those permissions. There are also editors for
-roles and channel or category permissions.
+In the space rail, use the plus to create a space, the arrow to enter an
+invite and the compass to explore connected servers. Public spaces allow
+direct entry. A space that requires approval accepts a request and an
+optional message, including when you open its invitation. External directory
+results open the server connection form. Right-click spaces to organize
+them into folders. Folder edits are saved through the primary server.
 
-The **Голос** page controls echo cancellation, automatic gain, RNNoise and
+Click the space title to invite people, create channels or categories,
+manage the space and review join requests or bans. Available actions depend
+on your permissions. Right-click channels or categories to edit their names,
+the text channel topic, category assignment or access rules. Removing a
+category keeps its channels. Owners can edit their title from the roster.
+In **Настройки пространства**, use **Основное** to replace the icon, change
+its color or upload a 16:9 banner. **Обнаружение** controls visibility,
+description and directory listing where supported by that space’s server.
+**Участники** opens member roles and moderation confirmations. An owner
+can transfer the space to another member or delete it after typing the
+current name. Other clients learn of deletion on the next space refresh.
+Administrators can edit registration, discovery, upload limits and federation
+settings under **Настройки → Сервер**.
+
+The **Голос и видео** page controls echo cancellation, automatic gain, RNNoise and
 the microphone activation threshold. Echo cancellation uses a local playback
 reference for Backspace's process. The microphone can continue operating if
 Windows cannot provide that reference.
@@ -80,7 +98,9 @@ Use **Смотреть стрим** on the participant's tile or in the call doc
 the share or leaving the voice channel stops capture.
 The selected source has a live local preview. The viewer keeps the stream
 open in a movable mini-player while browsing other chats, and can open the
-voice room chat alongside the stream.
+voice room chat alongside the stream. Zoom with the wheel or the plus and
+minus controls, drag to pan, and click the percentage to reset. Double-click
+the picture for fullscreen.
 
 Choose a camera from the call panel to broadcast through LiveKit. In
 **Видео участников**, select a camera or screen to view it.
@@ -88,15 +108,19 @@ Choose a camera from the call panel to broadcast through LiveKit. In
 Open **Личные сообщения** to see friends, manage requests, find an account on the
 connected servers, or return to a recent conversation. Direct chat uses the same message
 composer and history navigation as text channels. Use the phone button in
-the chat header to call another account.
-Use **+ → Подключённые серверы** in the space rail to connect a peer using a
+the chat header for an audio call. The video call button opens the camera
+chooser once the call connects. Alt+Left/Right and the mouse back/forward
+buttons revisit channels, conversations, friends and discovery.
+Use **Настройки → Подключения** to connect a peer using a
 federated identity or its own account. Peer spaces are available from the
 same rail. The home server relays federated direct messages and calls.
 The **+** button in the direct-message list creates a group from friends.
 Right-click a conversation or message to see its available actions.
 The composer supports files and clipboard images, with upload progress and
-retry. Use **Поиск** or Ctrl+F to search server history and view surrounding
-messages. The channel list displays server unread counts and the right-click
+retry. The header transfer button lists staged files across conversations.
+Click a reply preview to see the original message in context.
+Use **Поиск** or Ctrl+F to search server history and view surrounding
+messages. The rail shows unread counts, the channel list marks unread rows and the right-click
 menu offers notification sound settings for spaces and channels.
 Type `@` to look up mentions and use the stickers tab to upload or manage the
 personal collection. Messages support Markdown and link preview cards.
@@ -110,7 +134,9 @@ topic format as the WebView client.
 
 Run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
-login, channel chat, local direct messages, history pagination and reconnect.
+login, channel chat, direct messages, history pagination and reconnect.
+It also checks profile uploads, privacy changes, local password rotation,
+discovery and admission, channel settings and folder synchronization.
 
 ```powershell
 node rust/app/scripts/server-smoke.mjs

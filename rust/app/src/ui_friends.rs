@@ -26,8 +26,9 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         Layout::left_to_right(Align::Center),
         |ui| {
             ui.label(RichText::new("Друзья").font(semibold(17.0)));
+            let members = crate::ui::can_show_members(ui.ctx());
             let tab = &mut app.direct.social.tab;
-            if width >= 510.0 {
+            if width >= 550.0 {
                 ui.separator();
                 for (item, title) in TABS {
                     let selected = item == *tab;
@@ -56,13 +57,21 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 }
             } else {
                 egui::ComboBox::from_id_salt("friends-tab")
-                    .width((width - 88.0).min(168.0))
+                    .width((width - if members { 132.0 } else { 88.0 }).clamp(50.0, 168.0))
                     .selected_text(tab_title(*tab))
                     .show_ui(ui, |ui| {
                         for (item, title) in TABS {
                             ui.selectable_value(tab, item, title);
                         }
                     });
+            }
+            if members {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if crate::ui_chat::members_button(ui, app.preferences.members) {
+                        app.preferences.members = !app.preferences.members;
+                        app.save_preferences();
+                    }
+                });
             }
         },
     );

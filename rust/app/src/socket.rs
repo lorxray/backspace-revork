@@ -21,12 +21,15 @@ use crate::ui_roster::{Member, Presence};
 use crate::voice_roster::{self, Snapshot};
 
 pub(crate) enum Event {
+    Layout(crate::space_layout::Layout),
     NotificationSetting(crate::notifications::Setting),
     Ready {
+        layout: crate::space_layout::Layout,
         commands: mpsc::Sender<dm_call::Command>,
         reads: mpsc::Sender<ChatCommand>,
         unread: HashMap<String, u32>,
         voice: Snapshot,
+        activities: crate::ui_roster::Activities,
         spaces: Vec<voice_roster::SpaceChannels>,
     },
     Reconnecting,
@@ -56,8 +59,13 @@ pub(crate) enum Event {
     Presence {
         user_id: String,
         status: Presence,
+        activities: Option<Vec<crate::ui_roster::Activity>>,
     },
     UserUpdated(User),
+    SpaceUpdated(crate::api::Space),
+    JoinAccepted(crate::api::Space),
+    JoinDeclined(String),
+    Banned(String),
     ChannelUpdated {
         space: String,
         channel: Channel,
@@ -176,12 +184,20 @@ pub(crate) struct Control {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum Frame {
+    SpaceLayoutUpdated {
+        #[serde(flatten)]
+        layout: crate::space_layout::Layout,
+    },
     NotificationSettingsUpdated {
         setting: crate::notifications::Setting,
     },
     Ready {
         #[serde(flatten)]
+        layout: crate::space_layout::Layout,
+        #[serde(flatten)]
         voice: Snapshot,
+        #[serde(rename = "userActivities", default)]
+        activities: crate::ui_roster::Activities,
         #[serde(default)]
         spaces: Vec<voice_roster::SpaceChannels>,
         #[serde(rename = "unreadCounts", default)]
@@ -239,6 +255,7 @@ enum Frame {
     PresenceUpdate {
         user_id: String,
         status: Presence,
+        activities: Option<Vec<crate::ui_roster::Activity>>,
     },
     UserUpdated {
         user: User,
@@ -252,6 +269,19 @@ enum Frame {
         alias = "friend_removed"
     )]
     SocialChanged,
+    SpaceUpdated {
+        space: crate::api::Space,
+    },
+    JoinRequestAccepted {
+        space: crate::api::Space,
+    },
+    JoinRequestDeclined {
+        request: crate::explore::Request,
+    },
+    #[serde(rename_all = "camelCase")]
+    MemberBanned {
+        space_id: String,
+    },
     #[serde(alias = "channel_created", rename_all = "camelCase")]
     ChannelUpdated {
         space_id: String,
@@ -262,7 +292,13 @@ enum Frame {
         space_id: String,
         channel_id: String,
     },
-    #[serde(rename_all = "camelCase")]
+    #[serde(
+        alias = "category_created",
+        alias = "category_updated",
+        alias = "category_deleted",
+        alias = "channel_layout_updated",
+        rename_all = "camelCase"
+    )]
     SpaceAccessChanged {
         space_id: String,
     },
@@ -481,9 +517,12 @@ where
         };
         let event = match item {
             Message::Text(text) => match serde_json::from_str::<Frame>(&text) {
+                Ok(Frame::SpaceLayoutUpdated { layout }) if ready => Event::Layout(layout),
                 Ok(Frame::Ready {
+                    layout,
                     voice,
                     spaces,
+                    activities,
                     unread,
                 }) if !ready => {
                     ready = true;
@@ -499,10 +538,12 @@ where
                         return retry(true);
                     }
                     Event::Ready {
+                        layout,
                         commands: commands.clone(),
                         reads: reads.clone(),
                         unread,
                         voice,
+                        activities,
                         spaces,
                     }
                 }
@@ -569,11 +610,23 @@ where
                     reaction: crate::message_actions::Reaction { user_id, emoji },
                     remove: true,
                 }),
-                Ok(Frame::PresenceUpdate { user_id, status }) if ready => {
-                    Event::Presence { user_id, status }
-                }
+                Ok(Frame::PresenceUpdate {
+                    user_id,
+                    status,
+                    activities,
+                }) if ready => Event::Presence {
+                    user_id,
+                    status,
+                    activities,
+                },
                 Ok(Frame::UserUpdated { user }) if ready => Event::UserUpdated(user),
                 Ok(Frame::SocialChanged) if ready => Event::SocialChanged,
+                Ok(Frame::SpaceUpdated { space }) if ready => Event::SpaceUpdated(space),
+                Ok(Frame::JoinRequestAccepted { space }) if ready => Event::JoinAccepted(space),
+                Ok(Frame::JoinRequestDeclined { request }) if ready => {
+                    Event::JoinDeclined(request.space_id)
+                }
+                Ok(Frame::MemberBanned { space_id }) if ready => Event::Banned(space_id),
                 Ok(Frame::ChannelUpdated { space_id, channel }) if ready => Event::ChannelUpdated {
                     space: space_id,
                     channel,

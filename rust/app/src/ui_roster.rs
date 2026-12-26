@@ -24,7 +24,9 @@ pub(crate) struct SpaceDetails {
     pub(crate) id: String,
     pub(crate) owner_id: String,
     pub(crate) my_permissions: Option<String>,
-    owner_title: Option<String>,
+    pub(crate) owner_title: Option<String>,
+    pub(crate) description: Option<String>,
+    pub(crate) visibility: Option<String>,
     #[serde(default)]
     pub(crate) categories: Vec<ChannelCategory>,
     #[serde(default)]
@@ -105,7 +107,7 @@ pub(crate) struct Role {
     pub(crate) permissions: Option<String>,
 }
 
-fn hex_color(color: &str) -> Option<Color32> {
+pub(crate) fn hex_color(color: &str) -> Option<Color32> {
     let hex = color.strip_prefix('#')?;
     if hex.len() != 6 {
         return None;
@@ -147,8 +149,18 @@ impl Member {
             .unwrap_or(&self.user.account.username)
     }
 
-    fn top_role(&self) -> Option<&Role> {
+    pub(crate) fn top_role(&self) -> Option<&Role> {
         self.roles.iter().rev().max_by_key(|role| role.position)
+    }
+
+    pub(crate) fn chat_color(&self, is_owner: bool) -> Color32 {
+        self.top_role()
+            .and_then(|role| hex_color(&role.color))
+            .unwrap_or(if is_owner {
+                ROSE
+            } else {
+                Color32::from_rgb(196, 196, 204)
+            })
     }
 
     fn color(&self, is_owner: bool) -> Color32 {
@@ -240,30 +252,51 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
     };
 
     let mut action = None;
+    let owner = app
+        .space_session()
+        .is_some_and(|session| session.user.id == details.owner_id);
+    let mut edit_title = false;
     ScrollArea::vertical()
         .id_salt(("space-members", &details.id))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             Frame::NONE.inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                ui.spacing_mut().interact_size.y = 14.0;
                 for group in groups(details) {
                     ui.horizontal(|ui| {
-                        ui.add_space(8.0);
+                        ui.add_space(9.0);
                         ui.add(
                             egui::Label::new(
                                 RichText::new(format!(
                                     "{} — {}",
-                                    group.heading.to_uppercase(),
+                                    if group.key == GroupKey::Owner {
+                                        group.heading.to_owned()
+                                    } else {
+                                        group.heading.to_uppercase()
+                                    },
                                     group.members.len()
                                 ))
-                                .size(10.5)
-                                .strong()
+                                .font(crate::ui::semibold(11.0))
                                 .color(MUTED),
                             )
                             .truncate(),
                         );
+                        if owner && group.key == GroupKey::Owner && ui.available_width() >= 16.0 {
+                            let (rect, response) =
+                                ui.allocate_exact_size(vec2(16.0, 14.0), Sense::click());
+                            crate::ui_style::paint_icon(
+                                ui,
+                                rect.center(),
+                                crate::ui_style::Icon::Edit,
+                                if response.hovered() { TEXT } else { MUTED },
+                            );
+                            edit_title = response
+                                .on_hover_text("Изменить название роли владельца")
+                                .clicked();
+                        }
                     });
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                     for member in group.members {
                         if let Some(selected) =
                             member_row(ui, app, member, member.user_id == details.owner_id)
@@ -271,10 +304,13 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
                             action = Some((member.user.account.clone(), selected));
                         }
                     }
-                    ui.add_space(16.0);
+                    ui.add_space(17.0);
                 }
             });
         });
+    if edit_title {
+        crate::space_actions::settings::edit_owner_title(app);
+    }
     if let Some((user, action)) = action {
         match action {
             ProfileAction::Contact => {
@@ -290,12 +326,14 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
 
 fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> Option<ProfileAction> {
     let status = member.user.status;
-    let custom_status = member
-        .user
-        .custom_status
+    let activity = app
+        .space_session()
+        .and_then(|session| activity_label(app, &member.user.account, &session.origin));
+    let custom_status = activity
         .as_deref()
+        .or(member.user.custom_status.as_deref())
         .filter(|value| status != Presence::Offline && !value.trim().is_empty());
-    let (id, rect) = ui.allocate_space(vec2(ui.available_width(), 44.0));
+    let (id, rect) = ui.allocate_space(vec2(ui.available_width(), 46.0));
     let response = ui.interact(rect, id.with(&member.user_id), Sense::click());
     if ui.is_rect_visible(rect) {
         let row_background = if response.hovered() { HOVER } else { SURFACE };
@@ -343,7 +381,7 @@ fn member_row(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> Option
             ui.add(
                 egui::Label::new(
                     RichText::new(member.name())
-                        .size(13.5)
+                        .font(crate::ui::semibold(13.5))
                         .color(member.color(is_owner)),
                 )
                 .truncate(),
@@ -375,21 +413,41 @@ fn profile(ui: &mut Ui, app: &App, member: &Member, is_owner: bool) -> Option<Pr
     ui.set_width(width);
     let (header, _) = ui.allocate_exact_size(vec2(width, 132.0), Sense::hover());
     let banner = egui::Rect::from_min_size(header.min, vec2(width, 80.0));
-    ui.painter().rect_filled(
-        banner,
-        egui::CornerRadius {
-            nw: 12,
-            ne: 12,
-            sw: 0,
-            se: 0,
-        },
-        member
-            .user
-            .accent_color
-            .as_deref()
-            .and_then(hex_color)
-            .unwrap_or(Color32::from_rgb(72, 55, 127)),
-    );
+    let corners = egui::CornerRadius {
+        nw: 12,
+        ne: 12,
+        sw: 0,
+        se: 0,
+    };
+    let account = app.current_profile(&member.user.account);
+    let image = account
+        .banner
+        .as_deref()
+        .and_then(|file| app.profile_image_at(&app.space_session()?.origin, file));
+    if let Some(texture) = image {
+        let original = texture.size_vec2();
+        let scale = (width / original.x).max(banner.height() / original.y);
+        let uv =
+            egui::Rect::from_center_size(egui::pos2(0.5, 0.5), banner.size() / (original * scale));
+        egui::Image::new(&texture)
+            .uv(uv)
+            .corner_radius(corners)
+            .paint_at(ui, banner);
+    } else if let Some(color) = account
+        .accent_color
+        .as_deref()
+        .or(member.user.accent_color.as_deref())
+        .and_then(hex_color)
+    {
+        ui.painter().rect_filled(banner, corners, color);
+    } else {
+        let gradient = crate::ui::avatar_gradient(&account.id, account.avatar_color.as_deref());
+        let texture = crate::ui_assets::gradient(ui.ctx(), gradient);
+        egui::Image::new(&texture)
+            .corner_radius(corners)
+            .tint(Color32::from_gray(175))
+            .paint_at(ui, banner);
+    }
     let avatar = header.min + vec2(16.0, 36.0);
     let avatar_rect = egui::Rect::from_min_size(avatar, vec2(80.0, 80.0));
     ui.painter()
@@ -418,7 +476,7 @@ fn profile_details(
     member: &Member,
     is_owner: bool,
 ) -> Option<ProfileAction> {
-    let account = &member.user.account;
+    let account = app.current_profile(&member.user.account);
     ui.add(
         egui::Label::new(
             RichText::new(member.name())
@@ -448,10 +506,16 @@ fn profile_details(
         .size(12.0)
         .color(SECONDARY),
     );
-    if let Some(bio) = member
-        .user
+    if let Some(activity) = app
+        .space_session()
+        .and_then(|s| activity_label(app, account, &s.origin))
+    {
+        ui.label(RichText::new(activity).size(13.0).color(SECONDARY));
+    }
+    if let Some(bio) = account
         .bio
         .as_deref()
+        .or(member.user.bio.as_deref())
         .filter(|bio| !bio.trim().is_empty())
     {
         ui.separator();
@@ -498,4 +562,224 @@ fn profile_details(
         return Some(ProfileAction::Moderate);
     }
     None
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Activity {
+    #[serde(rename = "type")]
+    kind: String,
+    name: String,
+    details: Option<String>,
+    state: Option<String>,
+}
+
+pub(crate) type Activities = std::collections::HashMap<String, Vec<Activity>>;
+
+fn activity_label(app: &App, user: &User, origin: &url::Url) -> Option<String> {
+    let list = app.activities.get(&app.space_key(origin, &user.id))?;
+    let item = list
+        .iter()
+        .find(|item| item.kind != "custom")
+        .or_else(|| list.first())?;
+    let title = match item.kind.as_str() {
+        "playing" => "Играет в ",
+        "listening" => "Слушает ",
+        "streaming" => "В эфире · ",
+        "watching" => "Смотрит ",
+        _ => "",
+    };
+    let detail = item
+        .details
+        .as_deref()
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&item.name);
+    let mut line = format!("{title}{detail}");
+    if let Some(state) = item.state.as_deref().filter(|value| !value.is_empty()) {
+        line.push_str(" · ");
+        line.push_str(state);
+    }
+    Some(line)
+}
+
+pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
+    let group = app.direct.channels.iter().find(|channel| {
+        Some(&channel.id) == app.selected_channel.as_ref() && channel.owner_id.is_some()
+    });
+    let session = if group.is_some() {
+        app.chat_session()
+    } else {
+        app.social_session()
+    };
+    let Some(session) = session else { return };
+    let mut open = None;
+    let mut manage = None;
+    let users = group.map_or(&app.direct.social.list.friends, |channel| &channel.members);
+    ScrollArea::vertical()
+        .id_salt("activity")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            Frame::NONE.inner_margin(12).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 0.0;
+                if let Some(group) = group {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(format!("Участники · {}", users.len()))
+                                    .font(crate::ui::semibold(17.0)),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        manage = Some(group.id.clone());
+                    }
+                } else {
+                    ui.label(RichText::new("Активность").font(crate::ui::semibold(20.0)));
+                }
+                ui.add_space(12.0);
+                let mut rows = users
+                    .iter()
+                    .map(|user| {
+                        let origin = user.delivered_by.as_ref().unwrap_or(&session.origin);
+                        let mut status = crate::social::presence(user);
+                        if let Some(friend) = app.direct.social.list.friends.iter().find(|f| {
+                            f.id == user.id
+                                && f.delivered_by.as_ref().unwrap_or(&session.origin) == origin
+                        }) {
+                            status = crate::social::presence(friend);
+                        }
+                        let activity = if status != Presence::Offline {
+                            activity_label(app, user, origin)
+                        } else {
+                            None
+                        };
+                        let section = if status == Presence::Offline {
+                            2
+                        } else if activity.is_some() && group.is_none() {
+                            0
+                        } else {
+                            1
+                        };
+                        (section, user, status, activity, origin)
+                    })
+                    .collect::<Vec<_>>();
+                rows.sort_by_cached_key(|(section, user, ..)| {
+                    (*section, crate::ui::display_name(user).to_lowercase())
+                });
+                for (index, title) in ["СЕЙЧАС АКТИВНЫ", "В СЕТИ", "НЕ В СЕТИ"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let count = rows
+                        .iter()
+                        .filter(|(section, ..)| *section == index)
+                        .count();
+                    if count == 0 {
+                        continue;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(format!("{title} — {count}"))
+                            .font(crate::ui::semibold(11.0))
+                            .color(MUTED),
+                    );
+                    ui.add_space(5.0);
+                    for (_, user, status, activity, origin) in
+                        rows.iter().filter(|(section, ..)| *section == index)
+                    {
+                        let status = *status;
+                        let origin = *origin;
+                        let user = *user;
+                        let (rect, response) = ui
+                            .allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                        if !ui.is_rect_visible(rect) {
+                            continue;
+                        }
+                        if response.hovered() || index == 0 {
+                            ui.painter().rect_filled(rect, 6, HOVER);
+                        }
+                        let mut row = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(rect.shrink2(vec2(8.0, 0.0)))
+                                .layout(Layout::left_to_right(Align::Center)),
+                        );
+                        let avatar = crate::ui::avatar_at(&mut row, app, user, 32.0, Some(origin));
+                        let dot = avatar.rect.right_bottom() - vec2(4.0, 4.0);
+                        row.painter().circle_filled(dot, 6.0, SURFACE);
+                        row.painter().circle_filled(dot, 3.8, status.color());
+                        row.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            let detail = activity
+                                .as_deref()
+                                .or(user.custom_status.as_deref())
+                                .filter(|_| status != Presence::Offline);
+                            ui.add_space(if detail.is_some() { 5.0 } else { 13.0 });
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(crate::ui::display_name(user))
+                                        .size(13.5)
+                                        .color(if status == Presence::Offline {
+                                            SECONDARY
+                                        } else {
+                                            TEXT
+                                        }),
+                                )
+                                .halign(Align::Min)
+                                .truncate(),
+                            );
+                            if let Some(value) = detail {
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(value).size(11.0).color(SECONDARY),
+                                    )
+                                    .halign(Align::Min)
+                                    .truncate(),
+                                )
+                                .on_hover_text(value);
+                            }
+                        });
+                        Popup::from_toggle_button_response(&response)
+                            .align(RectAlign::LEFT_START)
+                            .gap(6.0)
+                            .width(260.0)
+                            .show(|ui| {
+                                ui.set_width(250.0);
+                                crate::ui::avatar_at(ui, app, user, 50.0, Some(origin));
+                                ui.label(
+                                    RichText::new(crate::ui::display_name(user))
+                                        .font(crate::ui::semibold(17.0)),
+                                );
+                                ui.weak(format!("@{} · {}", user.username, status.label()));
+                                if let Some(bio) = &user.bio {
+                                    ui.label(bio);
+                                }
+                                if let Some(activity) = activity {
+                                    ui.label(activity);
+                                }
+                                if user.id != session.user.id
+                                    && crate::ui_style::primary(
+                                        ui,
+                                        "Написать сообщение",
+                                        !app.direct.opening,
+                                    )
+                                    .clicked()
+                                {
+                                    open = Some((user.clone(), origin.clone()));
+                                    ui.close();
+                                }
+                            });
+                    }
+                }
+                if users.is_empty() && !app.direct.social.loading {
+                    ui.weak("Здесь будет видна активность друзей.");
+                }
+            });
+        });
+    if let Some((user, origin)) = open {
+        app.open_direct_person(user, origin);
+    }
+    if let Some(channel) = manage {
+        app.manage_group_dm(channel);
+    }
 }

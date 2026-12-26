@@ -142,26 +142,56 @@ pub(crate) fn home_mark(context: &egui::Context) -> TextureHandle {
 }
 
 pub(crate) fn gradient(context: &egui::Context, colors: [Color32; 2]) -> TextureHandle {
-    let [from, to] = colors;
-    let id = egui::Id::new(("avatar-gradient", from, to));
+    diagonal_gradient(context, colors, 1.0)
+}
+
+// For a 135° CSS gradient the color depends on x + y in screen units.
+// Quantize the ratio so dragging a window edge cannot create unbounded textures.
+pub(crate) fn diagonal_gradient(
+    context: &egui::Context,
+    colors: [Color32; 2],
+    aspect: f32,
+) -> TextureHandle {
+    let horizontal = (64.0 * aspect / (1.0 + aspect)).round() as u8;
+    let id = egui::Id::new(("avatar-gradient", colors, horizontal));
     if let Some(texture) = context.data(|data| data.get_temp::<TextureHandle>(id)) {
         return texture;
     }
-    let middle = Color32::from_rgb(
-        from.r().midpoint(to.r()),
-        from.g().midpoint(to.g()),
-        from.b().midpoint(to.b()),
-    );
-    let image = ColorImage::new([2, 2], vec![from, middle, middle, to]);
+    let image = gradient_pixels(colors, f32::from(horizontal) / 64.0);
     let texture = context.load_texture("avatar gradient", image, TextureOptions::LINEAR);
     context.data_mut(|data| data.insert_temp(id, texture.clone()));
     texture
+}
+
+fn gradient_pixels([from, to]: [Color32; 2], horizontal: f32) -> ColorImage {
+    const SIZE: usize = 32;
+    let pixels = (0..SIZE * SIZE)
+        .map(|i| {
+            let x = (i % SIZE) as f32;
+            let y = (i / SIZE) as f32;
+            let t = egui::lerp(y..=x, horizontal) / (SIZE - 1) as f32;
+            from.lerp_to_gamma(to, t)
+        })
+        .collect();
+    ColorImage::new([SIZE, SIZE], pixels)
 }
 
 #[cfg(test)]
 mod tests {
     use super::upload_url;
     use url::Url;
+
+    #[test]
+    fn banner_gradient_preserves_opacity_and_uses_physical_aspect() {
+        let from = super::Color32::from_rgba_premultiplied(120, 0, 0, 153);
+        let to = super::Color32::from_rgba_premultiplied(0, 120, 0, 153);
+        let image = super::gradient_pixels([from, to], 0.875);
+        assert!(image.pixels.iter().all(|p| p.a() == 153));
+        assert_eq!(image[(0, 0)], from);
+        assert_eq!(image[(31, 31)], to);
+        assert_eq!(image[(0, 31)].g(), 15);
+        assert_eq!(image[(31, 0)].g(), 105);
+    }
 
     #[test]
     fn profile_uploads_resolve_bare_names_and_existing_urls() {

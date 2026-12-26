@@ -311,10 +311,14 @@ impl App {
         let Some(destination) = self.attachment_destination() else {
             return;
         };
-        if let Some(files) = self.attachments.files.get_mut(&destination) {
+        self.remove_staged(&destination, id);
+    }
+
+    fn remove_staged(&mut self, destination: &Destination, id: u64) {
+        if let Some(files) = self.attachments.files.get_mut(destination) {
             files.retain(|file| file.id != id);
             if files.is_empty() {
-                self.attachments.files.remove(&destination);
+                self.attachments.files.remove(destination);
             }
         }
     }
@@ -357,9 +361,21 @@ impl Api {
         &self,
         session: &Session,
         path: &Path,
-        mut cancelled: oneshot::Receiver<()>,
+        cancelled: oneshot::Receiver<()>,
         progress: impl Fn(u8) + Send,
     ) -> Result<String, String> {
+        self.upload_file(session, path, cancelled, progress)
+            .await
+            .map(|file| file.id)
+    }
+
+    pub(crate) async fn upload_file(
+        &self,
+        session: &Session,
+        path: &Path,
+        mut cancelled: oneshot::Receiver<()>,
+        progress: impl Fn(u8) + Send,
+    ) -> Result<Uploaded, String> {
         let local_error = |_| "Не удалось прочитать файл. Проверьте, что он доступен.".to_owned();
         let mut file = File::open(path).await.map_err(local_error)?;
         let metadata = file.metadata().await.map_err(local_error)?;
@@ -414,7 +430,7 @@ impl Api {
         file: &mut File,
         length: u64,
         progress: impl Fn(u8),
-    ) -> Result<String, String> {
+    ) -> Result<Uploaded, String> {
         let mut offset = 0;
         let mut retries = 0;
         while offset < length {
@@ -528,11 +544,13 @@ fn upload_id(origin: &Url, location: &str) -> Option<String> {
     .then(|| id.to_owned())
 }
 
-async fn finish_upload(response: Response) -> Result<String, String> {
-    #[derive(Deserialize)]
-    struct Uploaded {
-        id: String,
-    }
+#[derive(Deserialize)]
+pub(crate) struct Uploaded {
+    id: String,
+    pub(crate) filename: Option<String>,
+}
+
+async fn finish_upload(response: Response) -> Result<Uploaded, String> {
     let bytes = limited_body(response, 16 * 1024)
         .await
         .map_err(upload_error)?;
@@ -541,7 +559,97 @@ async fn finish_upload(response: Response) -> Result<String, String> {
     if file.id.is_empty() || file.id.len() > 128 {
         return Err("Сервер вернул неверный идентификатор вложения.".into());
     }
-    Ok(file.id)
+    Ok(file)
+}
+
+pub(crate) fn indicator(ui: &mut Ui, app: &mut App) {
+    use crate::ui_style::{self, Icon};
+    let button = ui_style::icon_button(ui, Icon::Transfers, "Передача файлов", [32.0, 32.0], true);
+    if !app.attachments.files.is_empty() {
+        ui.painter().circle_filled(
+            button.rect.right_top() + egui::vec2(-4.0, 4.0),
+            3.0,
+            crate::ui::ACCENT,
+        );
+    }
+    let mut remove = None;
+    let mut retry = None;
+    egui::Popup::menu(&button)
+        .width(300.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(300.0);
+            ui.label(RichText::new("Передача файлов").font(crate::ui::semibold(15.0)));
+            if app.attachments.files.is_empty() {
+                ui.weak("Нет активных передач");
+            }
+            egui::ScrollArea::vertical()
+                .max_height(ui.ctx().content_rect().height() * 0.5)
+                .show(ui, |ui| {
+                    for (dest, files) in &app.attachments.files {
+                        let current = app.chat_kind == dest.0
+                            && app.selected_channel.as_ref() == Some(&dest.1);
+                        for file in files {
+                            ui.push_id(file.id, |ui| {
+                                ui_style::rule(ui);
+                                let name = file
+                                    .source
+                                    .path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy();
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [245.0, 22.0],
+                                        Label::new(name.as_ref()).truncate(),
+                                    )
+                                    .on_hover_text(name.as_ref());
+                                    if ui_style::icon_button(
+                                        ui,
+                                        Icon::Close,
+                                        "Убрать вложение",
+                                        [24.0, 24.0],
+                                        !app.sending,
+                                    )
+                                    .clicked()
+                                    {
+                                        remove = Some((dest.clone(), file.id));
+                                    }
+                                });
+                                match &file.state {
+                                    Transfer::Uploading { progress, .. } => {
+                                        ui.add(
+                                            ProgressBar::new(
+                                                f32::from(progress.load(Ordering::Relaxed)) / 100.0,
+                                            )
+                                            .show_percentage(),
+                                        );
+                                    }
+                                    Transfer::Ready(_) => {
+                                        ui.weak(if current {
+                                            "Готово к отправке"
+                                        } else {
+                                            "В черновике другого чата"
+                                        });
+                                    }
+                                    Transfer::Failed(reason) => {
+                                        ui.colored_label(DANGER, reason);
+                                        if current && ui.button("Повторить").clicked() {
+                                            retry = Some(file.id);
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                    }
+                });
+        });
+    if let Some((dest, id)) = remove {
+        app.remove_staged(&dest, id);
+    }
+    if let Some(id) = retry {
+        app.retry_attachment(id);
+    }
 }
 
 pub(crate) fn stage(ui: &mut Ui, app: &mut App) {

@@ -102,7 +102,7 @@ impl Profile {
             .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
-        preferences.zoom = preferences.zoom.clamp(75, 150);
+        preferences.zoom = preferences.zoom.clamp(50, 250);
         preferences.sound_effects = preferences.sound_effects.min(200);
         preferences.audio.input_volume = preferences.audio.input_volume.min(200);
         preferences.recent_voice_gifs.truncate(9);

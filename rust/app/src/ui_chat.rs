@@ -1,28 +1,25 @@
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use eframe::egui::{
     Align, Align2, Button, Color32, Event, FontId, Frame, Key, KeyboardShortcut, Label, Layout,
-    Margin, Modifiers, Pos2, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextStyle, Ui,
-    WidgetInfo, WidgetType,
-    epaint::{CubicBezierShape, Shape},
-    vec2,
+    Margin, Modifiers, Rect, RichText, ScrollArea, Sense, Shadow, Stroke, TextStyle, Ui,
+    WidgetInfo, WidgetType, epaint::Shape, vec2,
 };
 
 use crate::{
     App, ChatKind,
     api::{ChatMessage, User},
     direct::DirectChannel,
-    ui::{can_show_members, semibold, user_avatar},
+    ui::{BORDER, can_show_members, semibold, user_avatar},
+    ui_style::{self, Icon},
 };
 
 const TITLE: Color32 = Color32::from_rgb(239, 239, 239);
 const MESSAGE: Color32 = Color32::from_rgb(216, 216, 222);
 const SECONDARY: Color32 = Color32::from_rgb(160, 160, 170);
 const TERTIARY: Color32 = Color32::from_rgb(92, 92, 104);
-const BORDER: Color32 = Color32::from_rgb(34, 34, 44);
 const ELEVATED: Color32 = Color32::from_rgb(37, 37, 48);
 const PRIMARY: Color32 = Color32::from_rgb(124, 108, 246);
 const PRIMARY_HOVER: Color32 = Color32::from_rgb(107, 92, 224);
-const ONLINE: Color32 = Color32::from_rgb(134, 239, 172);
 const DANGER: Color32 = Color32::from_rgb(252, 165, 165);
 const GROUP_GAP_MS: i64 = 5 * 60 * 1000;
 const ROW_INSET: i8 = 20;
@@ -63,128 +60,220 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         ChatKind::Direct => "Личные сообщения".into(),
     });
     let width = ui.available_width();
-    let show_members = app.chat_kind == ChatKind::Channel
-        && app.selected_space.is_some()
-        && can_show_members(ui.ctx());
-    let member_space = if show_members { 43.0 } else { 0.0 };
-    let show_call = app.chat_kind == ChatKind::Direct && current_direct(app).is_some();
-    let call_space = if show_call { 39.0 } else { 0.0 };
-    let group = current_direct(app)
-        .filter(|(dialog, _)| app.chat_kind == ChatKind::Direct && dialog.owner_id.is_some())
-        .map(|(dialog, _)| dialog.id.clone());
-    let group_space = if group.is_some() { 42.0 } else { 0.0 };
-    let search_space = if app.selected_channel.is_some() {
-        55.0
-    } else {
-        0.0
-    };
-    let connection_space = if app.chat_socket_ready() {
-        20.0
-    } else if width < 385.0 {
-        149.0
-    } else {
-        260.0
-    };
-    ui.allocate_ui_with_layout(
-        vec2(width, 48.0),
-        Layout::left_to_right(Align::Center),
-        |ui| {
-            ui.allocate_ui_with_layout(
-                vec2(
-                    (width
-                        - member_space
-                        - call_space
-                        - connection_space
-                        - search_space
-                        - group_space)
-                        .max(0.0),
-                    48.0,
-                ),
-                Layout::left_to_right(Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    if app.selected_channel.is_some() {
-                        match app.chat_kind {
-                            ChatKind::Channel if is_voice_chat(app) => {
-                                let (rect, _) =
-                                    ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
-                                crate::ui_navigation::voice_glyph(ui, rect.center());
-                            }
-                            ChatKind::Channel => {
-                                ui.label(RichText::new("#").size(20.0).color(TERTIARY));
-                            }
-                            ChatKind::Direct => {
-                                if let Some(partner) =
-                                    current_direct(app).and_then(|(dialog, viewer)| {
-                                        dialog.members.iter().find(|user| user.id != viewer.id)
-                                    })
-                                {
-                                    user_avatar(ui, app, partner, 26.0);
-                                } else {
-                                    let (rect, _) =
-                                        ui.allocate_exact_size(vec2(24.0, 24.0), Sense::hover());
-                                    person_icon(ui, rect, TERTIARY);
-                                }
-                            }
-                        }
-                    }
-                    ui.add(
-                        Label::new(RichText::new(&title).font(semibold(15.0)).color(TITLE))
-                            .truncate(),
-                    )
-                    .on_hover_text(&title);
-                },
-            );
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if let Some(group) = &group
-                    && ui
-                        .small_button("⋯")
-                        .on_hover_text("Управление группой")
-                        .clicked()
-                {
-                    app.manage_group_dm(group.clone());
-                }
-                if app.selected_channel.is_some()
-                    && ui
-                        .small_button("Поиск")
-                        .on_hover_text("Поиск по сообщениям (Ctrl+F)")
-                        .clicked()
-                {
-                    app.open_chat_search();
-                }
-                if show_call
-                    && crate::ui_navigation::direct_call_button(ui, app.can_start_dm_call())
-                        .clicked()
-                {
-                    app.start_dm_call();
-                }
-                if show_members {
-                    if members_button(ui, app.preferences.members) {
-                        app.preferences.members = !app.preferences.members;
-                        app.save_preferences();
-                    }
-                    let (divider, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
-                    ui.painter().rect_filled(divider, 0, BORDER);
-                }
-                if app.chat_socket_ready() {
-                    let (rect, response) = ui.allocate_exact_size(vec2(14.0, 20.0), Sense::hover());
-                    ui.painter().circle_filled(rect.center(), 3.0, ONLINE);
-                    response.on_hover_text("На связи");
-                    return;
-                }
-                if ui
-                    .small_button("Переподключить")
-                    .on_hover_text("Нет соединения")
-                    .clicked()
-                {
-                    app.reconnect();
-                }
-                if width >= 385.0 {
-                    ui.label(RichText::new("Нет соединения").size(12.0).color(SECONDARY));
-                }
-            });
-        },
+    let show_members = can_show_members(ui.ctx())
+        && (app.chat_kind == ChatKind::Direct || app.selected_space.is_some());
+    let channel = app.selected_channel.clone();
+    let direct = app.chat_kind == ChatKind::Direct;
+    let group = direct && current_direct(app).is_some_and(|(dialog, _)| dialog.owner_id.is_some());
+    let show_call = direct && current_direct(app).is_some();
+    let topic = channel
+        .as_ref()
+        .filter(|_| !direct)
+        .and_then(|id| {
+            app.channels
+                .iter()
+                .find(|c| &c.id == id && c.kind == "text")
+        })
+        .and_then(|c| c.topic.as_deref())
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned);
+    let topic_id = eframe::egui::Id::new(("channel-topic", app.session_id, &channel));
+    let (header, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+    let mut actions = ui.new_child(
+        eframe::egui::UiBuilder::new()
+            .max_rect(header)
+            .layout(Layout::right_to_left(Align::Center)),
     );
+    actions.spacing_mut().item_spacing.x = 4.0;
+    if show_members {
+        if members_button(&mut actions, app.preferences.members) {
+            app.preferences.members = !app.preferences.members;
+            app.save_preferences();
+        }
+        let (divider, _) = actions.allocate_exact_size(vec2(9.0, 20.0), Sense::hover());
+        actions.painter().vline(
+            divider.center().x,
+            divider.y_range(),
+            Stroke::new(1.0_f32, ui_style::BORDER),
+        );
+    }
+    if let Some(id) = &channel {
+        if width > 300.0 {
+            crate::attachments::indicator(&mut actions, app);
+        }
+        if ui_style::icon_button(
+            &mut actions,
+            Icon::Search,
+            "Поиск по сообщениям (Ctrl+F)",
+            [32.0, 32.0],
+            true,
+        )
+        .clicked()
+        {
+            app.open_chat_search();
+        }
+        if !direct {
+            let muted = app
+                .notifications
+                .muted(app.selected_space.as_deref(), id, ui.ctx());
+            let response = ui_style::icon_button(
+                &mut actions,
+                if muted { Icon::MutedBell } else { Icon::Bell },
+                "Настройки уведомлений",
+                [32.0, 32.0],
+                true,
+            );
+            let mut change = None;
+            eframe::egui::Popup::menu(&response)
+                .width(240.0)
+                .show(|ui| {
+                    change = crate::notifications::menu(
+                        ui,
+                        app,
+                        crate::notifications::Target::Channel(id.clone()),
+                    );
+                });
+            if let Some(change) = change {
+                app.change_notification(change);
+            }
+        } else {
+            if group
+                && ui_style::icon_button(
+                    &mut actions,
+                    Icon::More,
+                    "Управление группой",
+                    [32.0, 32.0],
+                    true,
+                )
+                .clicked()
+            {
+                app.manage_group_dm(id.clone());
+            }
+            if show_call
+                && width > 245.0
+                && crate::ui_navigation::direct_video_button(&mut actions, app.can_start_dm_call())
+                    .clicked()
+            {
+                app.start_video_call();
+            }
+            if show_call
+                && crate::ui_navigation::direct_call_button(&mut actions, app.can_start_dm_call())
+                    .clicked()
+            {
+                app.start_dm_call();
+            }
+        }
+    }
+    if !app.chat_socket_ready() {
+        let response = actions.small_button(if actions.available_width() > 200.0 {
+            "Переподключить"
+        } else {
+            "↻"
+        });
+        if response.on_hover_text("Нет соединения").clicked() {
+            app.reconnect();
+        }
+    }
+    let mut left = header;
+    left.max.x = (actions.available_rect_before_wrap().right() - 6.0).max(left.min.x);
+    let mut heading = ui.new_child(
+        eframe::egui::UiBuilder::new()
+            .max_rect(left)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    heading.set_clip_rect(ui.clip_rect().intersect(left));
+    heading.spacing_mut().item_spacing.x = 10.0;
+    if channel.is_some() {
+        if direct {
+            if let Some((dialog, viewer)) = current_direct(app) {
+                if group {
+                    let (rect, _) = heading.allocate_exact_size(vec2(32., 32.), Sense::hover());
+                    crate::ui_navigation::group_avatar(
+                        &mut heading,
+                        app,
+                        dialog,
+                        rect,
+                        crate::ui::CHAT,
+                    );
+                } else if let Some(user) = dialog.members.iter().find(|u| u.id != viewer.id) {
+                    user_avatar(&mut heading, app, user, 26.);
+                }
+            }
+        } else if is_voice_chat(app) {
+            let (r, _) = heading.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
+            crate::ui_navigation::voice_glyph(&heading, r.center());
+        } else {
+            let (r, _) = heading.allocate_exact_size(vec2(13., 24.), Sense::hover());
+            ui_style::hash_glyph(&heading, r.center(), 14., TERTIARY);
+        }
+    }
+    let label = heading
+        .add(
+            Label::new(RichText::new(&title).font(semibold(15.0)).color(TITLE))
+                .truncate()
+                .sense(if group {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                }),
+        )
+        .on_hover_text(&title);
+    if group
+        && label.clicked()
+        && let Some(id) = channel
+    {
+        app.manage_group_dm(id);
+    }
+    if let Some(topic) = topic {
+        if heading.available_width() > 62.0 {
+            heading.add_space(7.0);
+            let (r, _) = heading.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
+            heading.painter().rect_filled(r, 0, ui_style::BORDER);
+            heading.add_space(7.0);
+            if heading
+                .add(
+                    Label::new(
+                        RichText::new(topic.replace(['\r', '\n'], " "))
+                            .size(13.0)
+                            .color(TERTIARY),
+                    )
+                    .truncate()
+                    .sense(Sense::click()),
+                )
+                .on_hover_text(&topic)
+                .clicked()
+            {
+                ui.data_mut(|d| d.insert_temp(topic_id, true));
+            }
+        }
+        if ui.data(|d| d.get_temp::<bool>(topic_id).unwrap_or_default()) {
+            let dialog = eframe::egui::Modal::new(topic_id)
+                .frame(ui_style::modal_frame(ui.ctx()))
+                .show(ui.ctx(), |ui| {
+                    ui.set_width((ui.ctx().content_rect().width() - 60.0).min(476.0));
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!("Тема канала #{title}")).font(semibold(17.0)),
+                        );
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui_style::icon_button(ui, Icon::Close, "Закрыть", [28.0, 28.0], true)
+                                .clicked()
+                            {
+                                ui.close();
+                            }
+                        });
+                    });
+                    ScrollArea::vertical()
+                        .max_height(ui.ctx().content_rect().height() * 0.55)
+                        .show(ui, |ui| {
+                            ui.add(Label::new(&topic).wrap().selectable(true));
+                        });
+                });
+            if dialog.should_close() {
+                ui.data_mut(|d| d.remove::<bool>(topic_id));
+            }
+        }
+    }
     if let Some(status) = &app.status {
         ui.add(Label::new(RichText::new(status).size(13.0).color(DANGER)).wrap());
         ui.add_space(8.0);
@@ -252,6 +341,11 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     let hint = match (app.chat_kind, current_title(app)) {
         (ChatKind::Channel, Some(name)) if is_voice_chat(app) => format!("Написать в {name}"),
         (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
+        (ChatKind::Direct, Some(name))
+            if current_direct(app).is_some_and(|(dm, _)| dm.owner_id.is_some()) =>
+        {
+            format!("Написать в {name}")
+        }
         (ChatKind::Direct, Some(name)) => format!("Написать @{name}"),
         _ => "Сообщение".into(),
     };
@@ -271,14 +365,14 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
         .outer_margin(Margin {
             left: 12,
             right: 12,
-            top: 4,
-            bottom: 10,
+            top: 2,
+            bottom: 12,
         })
         .inner_margin(Margin {
             left: 10,
             right: 4,
-            top: 2,
-            bottom: 2,
+            top: 5,
+            bottom: 5,
         })
         .fill(Color32::from_rgb(20, 20, 26))
         .stroke(Stroke::new(1.0_f32, Color32::from_rgb(36, 36, 42)))
@@ -293,15 +387,16 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let send_width = if show_send { 38.0 } else { 0.0 };
-                let input_width = (ui.available_width() - send_width - 105.0).max(24.0);
-                let attachments = ui
-                    .add_enabled(
-                        app.can_attach_files(),
-                        Button::new(RichText::new("+").size(21.0).color(TERTIARY))
-                            .frame(false)
-                            .min_size(vec2(28.0, 30.0)),
-                    )
-                    .on_hover_text("Прикрепить файлы · ПКМ — вставить из буфера");
+                let gif = app.gif_picker.enabled;
+                let input_width =
+                    (ui.available_width() - send_width - if gif { 108.0 } else { 72.0 }).max(20.0);
+                let attachments = ui_style::icon_button(
+                    ui,
+                    Icon::Add,
+                    "Прикрепить файлы · ПКМ — вставить из буфера",
+                    [32.0, 32.0],
+                    app.can_attach_files(),
+                );
                 add_attachment = attachments.clicked();
                 attachments.context_menu(|ui| {
                     if ui.button("Вставить файл или изображение").clicked()
@@ -332,24 +427,33 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                             });
                         });
                 });
-                open_media = ui
-                    .add_enabled(
-                        !app.sending,
-                        Button::new(RichText::new("☺").size(17.0).color(TERTIARY))
-                            .frame(false)
-                            .min_size(vec2(28.0, 30.0)),
-                    )
-                    .on_hover_text("Эмодзи и стикеры")
-                    .clicked();
-                open_gif = ui
-                    .add_enabled(
-                        !app.sending,
-                        Button::new(RichText::new("GIF").size(11.0).color(TERTIARY))
-                            .frame(false)
-                            .min_size(vec2(36.0, 30.0)),
-                    )
-                    .on_hover_text("Найти и отправить GIF")
-                    .clicked();
+                if gif {
+                    open_gif = ui
+                        .add_enabled(
+                            !app.sending,
+                            Button::new(RichText::new("GIF").font(semibold(10.0)).color(TERTIARY))
+                                .frame(false)
+                                .min_size(vec2(32.0, 32.0)),
+                        )
+                        .on_hover_text("Найти и отправить GIF")
+                        .clicked();
+                }
+                let media = ui_style::icon_button(
+                    ui,
+                    Icon::Smile,
+                    "Эмодзи и стикеры",
+                    [32.0, 32.0],
+                    !app.sending,
+                );
+                open_media = media.clicked();
+                if !gif {
+                    media.context_menu(|ui| {
+                        if ui.button("Отправить GIF по ссылке").clicked() {
+                            open_gif = true;
+                            ui.close();
+                        }
+                    });
+                }
                 if show_send {
                     submit_by_click = send_button(ui, can_send);
                 }
@@ -483,12 +587,13 @@ pub(crate) fn history(ui: &mut Ui, app: &mut App) {
                     date_divider(ui, date);
                 }
                 let group_start = new_day
+                    || message.reply_to_id.is_some()
                     || previous.is_none_or(|(earlier, _)| {
                         earlier.user_id != message.user_id
                             || message.created_at.saturating_sub(earlier.created_at) >= GROUP_GAP_MS
                     });
                 if group_start {
-                    ui.add_space(if app.preferences.compact { 9.0 } else { 14.0 });
+                    ui.add_space(if app.preferences.compact { 9.0 } else { 19.0 });
                 }
                 if let Some(action) =
                     message_row(ui, app, message, time.as_ref(), today, group_start)
@@ -525,19 +630,39 @@ fn message_row(
     group_start: bool,
 ) -> Option<crate::message_actions::RowAction> {
     let own_account = app
-        .session
-        .as_ref()
+        .chat_session()
         .map(|session| &session.user)
         .filter(|user| user.id == message.user_id);
-    let author = message.user.as_ref().or(own_account);
-    let author_name = author.map_or("Участник", display_name);
+    let author = message
+        .user
+        .as_ref()
+        .or(own_account)
+        .map(|user| app.current_profile(user));
+    let member = app
+        .space_details
+        .as_ref()
+        .filter(|_| app.chat_kind == ChatKind::Channel)
+        .and_then(|space| {
+            space
+                .members
+                .iter()
+                .find(|m| m.user_id == message.user_id)
+                .map(|m| (m, m.user_id == space.owner_id))
+        });
+    let author_name = member.map_or_else(
+        || author.map_or("Участник", display_name),
+        |(m, _)| m.name(),
+    );
+    let author_color = member.map_or(TITLE, |(m, owner)| m.chat_color(owner));
     let message_body = crate::message_text(&message.content);
     let compact = app.preferences.compact || ui.ctx().content_rect().width() < 820.0;
     let inset = if compact { 12 } else { ROW_INSET };
     let avatar_size = if compact { 32.0 } else { 40.0 };
-    let mut row = Frame::NONE
-        .inner_margin(Margin::symmetric(inset, if compact { 2 } else { 3 }))
-        .begin(ui);
+    let mut margin = Margin::symmetric(inset, if compact { 2 } else { 3 });
+    if ui.available_width() <= 479.0 {
+        margin.right = 48;
+    }
+    let mut row = Frame::NONE.inner_margin(margin).begin(ui);
     let mut react = None;
     let hovered_time = row
         .content_ui
@@ -562,7 +687,11 @@ fn message_row(
                 if group_start {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        ui.label(RichText::new(author_name).font(semibold(15.0)).color(TITLE));
+                        ui.label(
+                            RichText::new(author_name)
+                                .font(semibold(15.0))
+                                .color(author_color),
+                        );
                         if let Some(time) = time {
                             ui.label(
                                 RichText::new(message_timestamp(time, today))
@@ -572,7 +701,7 @@ fn message_row(
                         }
                     });
                 }
-                crate::message_actions::reply_quote(ui, app, message);
+                let jump = crate::message_actions::reply_quote(ui, app, message);
                 let image_embed = message
                     .embeds
                     .iter()
@@ -595,15 +724,12 @@ fn message_row(
                     }
                 }
                 crate::message_actions::edited_indicator(ui, message);
-                react = crate::message_actions::reactions(ui, app, message);
+                react = crate::message_actions::reactions(ui, app, message).or(jump);
             });
             time_slot
         })
         .inner;
-    let hover_rect = row
-        .content_ui
-        .min_rect()
-        .expand2(vec2(f32::from(inset), 3.0));
+    let hover_rect = row.content_ui.min_rect() + margin;
     if ui.rect_contains_pointer(hover_rect) {
         row.frame.fill = Color32::from_rgb(25, 25, 32);
         if let (Some(rect), Some(time)) = (hovered_time, time) {
@@ -637,22 +763,15 @@ fn welcome(ui: &mut Ui, app: &App) {
                     if is_voice_chat(app) {
                         crate::ui_navigation::voice_glyph(ui, rect.center());
                     } else {
-                        ui.painter().text(
-                            rect.center(),
-                            Align2::CENTER_CENTER,
-                            "#",
-                            FontId::proportional(42.0),
-                            TITLE,
-                        );
+                        ui_style::hash_glyph(ui, rect.center(), 32., Color32::WHITE);
                     }
                     ui.add_space(16.0);
                     ui.label(
                         RichText::new("Добро пожаловать в канал!")
-                            .size(32.0)
-                            .strong()
+                            .font(semibold(32.0))
                             .color(TITLE),
                     );
-                    ui.add_space(8.0);
+                    ui.add_space(12.0);
                     ui.label(
                         RichText::new("Это начало беседы.")
                             .size(16.0)
@@ -665,13 +784,16 @@ fn welcome(ui: &mut Ui, app: &App) {
                     };
                     let title = dialog.title(&viewer.id);
                     let partner = dialog.members.iter().find(|member| member.id != viewer.id);
-                    if let Some(partner) = partner {
+                    if dialog.owner_id.is_some() && partner.is_some() {
+                        let (r, _) = ui.allocate_exact_size(vec2(80., 80.), Sense::hover());
+                        crate::ui_navigation::group_avatar(ui, app, dialog, r, crate::ui::CHAT);
+                    } else if let Some(partner) = partner {
                         user_avatar(ui, app, partner, 80.0);
                     } else {
                         fallback_avatar(ui, &title, 80.0);
                     }
                     ui.add_space(8.0);
-                    ui.label(RichText::new(&title).size(32.0).strong().color(TITLE));
+                    ui.label(RichText::new(&title).font(semibold(32.0)).color(TITLE));
                     ui.add_space(4.0);
                     let intro = if dialog.members.len() > 2 {
                         "Это начало вашей групповой беседы.".into()
@@ -681,7 +803,7 @@ fn welcome(ui: &mut Ui, app: &App) {
                     ui.label(RichText::new(intro).size(14.0).color(SECONDARY));
                 }
             }
-            ui.add_space(24.0);
+            ui.add_space(25.0);
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
             ui.painter().hline(
                 line.x_range(),
@@ -717,7 +839,21 @@ fn message_timestamp(time: &DateTime<Local>, today: NaiveDate) -> String {
     } else if Some(date) == today.pred_opt() {
         format!("Вчера, {clock}")
     } else {
-        time.format("%d.%m.%Y, %H:%M").to_string()
+        let month = [
+            "янв.",
+            "февр.",
+            "мар.",
+            "апр.",
+            "мая",
+            "июн.",
+            "июл.",
+            "авг.",
+            "сент.",
+            "окт.",
+            "нояб.",
+            "дек.",
+        ][date.month0() as usize];
+        format!("{} {month} {} г., {clock}", date.day(), date.year())
     }
 }
 
@@ -789,25 +925,6 @@ fn fallback_avatar(ui: &mut Ui, name: &str, size: f32) {
         FontId::proportional((size * 0.4).round()),
         Color32::WHITE,
     );
-}
-
-fn person_icon(ui: &Ui, rect: Rect, color: Color32) {
-    let center = rect.center();
-    let stroke = Stroke::new(1.7_f32, color);
-    ui.painter()
-        .circle_stroke(center + vec2(0.5, -4.0), 4.7, stroke);
-    let point = |x, y| Pos2::new(center.x + x, center.y + y);
-    ui.painter().add(CubicBezierShape::from_points_stroke(
-        [
-            point(-8.0, 9.0),
-            point(-7.0, 0.0),
-            point(7.0, 0.0),
-            point(8.0, 9.0),
-        ],
-        false,
-        Color32::TRANSPARENT,
-        stroke,
-    ));
 }
 
 fn plain_enter(ui: &Ui) -> bool {
