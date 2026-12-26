@@ -62,6 +62,7 @@ import {
 import { migrateUserData } from './userDataMigration';
 import { isNavigationAllowed } from './navigationPolicy';
 import { NotificationRetainer } from './notificationRetention';
+import { preparePortableTaskbar, WINDOWS_APP_ID } from './windowsPortableShortcut';
 import { installStreamZoom } from './streamZoom';
 import { MICROPHONE_GATE_SCHEME, handleMicrophoneGateRequest } from './microphoneGateProtocol';
 import {
@@ -113,6 +114,7 @@ protocol.registerSchemesAsPrivileged([{
 }
 
 let mainWindow: BrowserWindow | null = null;
+let portableTaskbarIcon: string | null = null;
 const keybindManager = new KeybindManager();
 let tray: Tray | null = null;
 let isQuitting = false;
@@ -461,8 +463,8 @@ function createWindow(): void {
     // original portable file instead of that short-lived internal executable.
     const launcher = getPortableExecutable() ?? process.execPath;
     mainWindow.setAppDetails({
-      appId: 'com.backspace.desktop',
-      appIconPath: launcher,
+      appId: WINDOWS_APP_ID,
+      appIconPath: portableTaskbarIcon ?? launcher,
       appIconIndex: 0,
       relaunchCommand: `"${launcher}"`,
       relaunchDisplayName: 'Backspace',
@@ -1382,7 +1384,7 @@ if (process.platform === 'linux') {
 // Windows: AppUserModelId so toast notifications attribute correctly to Backspace
 // (without this, recovery / update notifications appear under "electron.exe").
 if (process.platform === 'win32') {
-  app.setAppUserModelId('com.backspace.desktop');
+  app.setAppUserModelId(WINDOWS_APP_ID);
 }
 
 /**
@@ -1434,6 +1436,9 @@ if (!gotTheLock) {
       cacheDirectory: path.join(app.getPath('userData'), 'updates/portable') })) {
       requestQuit();
       return;
+    }
+    if (portableTarget) {
+      portableTaskbarIcon = preparePortableTaskbar(portableTarget, path.join(__dirname, '..', 'build', 'icon.ico'));
     }
     const webRoot = app.isPackaged
       ? path.join(process.resourcesPath, 'web-client')
