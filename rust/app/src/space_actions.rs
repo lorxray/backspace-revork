@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{self, RichText, TextEdit, Ui};
 use reqwest::Method;
 use serde::Deserialize;
@@ -32,16 +33,16 @@ enum Action {
 impl Action {
     fn label(self) -> &'static str {
         match self {
-            Self::CreateSpace => "Создать пространство",
+            Self::CreateSpace => t("spaces.create.title"),
             Self::JoinSpace => "Вступить по приглашению",
-            Self::Channel => "Создать канал",
-            Self::Category => "Создать категорию",
-            Self::EditSpace => "Настройки пространства",
+            Self::Channel => t("spaces.channel.create.title"),
+            Self::Category => t("spaces.category.create.title"),
+            Self::EditSpace => t("spaces.settings.title"),
             Self::EditCategory => "Изменить категорию",
             Self::EditChannel => "Изменить канал",
             Self::Requests => "Заявки на вступление",
             Self::Bans => "Заблокированные участники",
-            Self::Leave => "Покинуть пространство",
+            Self::Leave => t("spaces.sidebar.space.leave"),
             Self::Invite => "Пригласить участников",
         }
     }
@@ -420,9 +421,14 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(form.action.label()).font(semibold(19.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    close =
-                        ui_style::icon_button(ui, Icon::Close, "Закрыть", [26.0, 26.0], !form.busy)
-                            .clicked();
+                    close = ui_style::icon_button(
+                        ui,
+                        Icon::Close,
+                        t("common.actions.close"),
+                        [26.0, 26.0],
+                        !form.busy,
+                    )
+                    .clicked();
                 });
             });
             ui.add_space(10.0);
@@ -458,7 +464,7 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
 impl Dialog {
     fn appearance(&mut self, ui: &mut Ui, [icon, banner]: [Option<&egui::TextureHandle>; 2]) {
         ui.label(
-            RichText::new("Значок пространства")
+            RichText::new(t("spaces.settings.overview.iconLabel"))
                 .size(12.)
                 .color(SECONDARY),
         );
@@ -511,12 +517,16 @@ impl Dialog {
             }
         });
         ui.add_space(5.);
-        ui.label(RichText::new("Цвет значка").size(12.0).color(SECONDARY));
+        ui.label(
+            RichText::new(t("spaces.create.icon.colorLabel"))
+                .size(12.0)
+                .color(SECONDARY),
+        );
         crate::account::avatar_colors(ui, &mut self.avatar_color, crate::ui::space_gradient);
         if self.action == Action::EditSpace {
             ui.add_space(5.);
             ui.label(
-                RichText::new("Баннер пространства")
+                RichText::new(t("spaces.settings.overview.bannerLabel"))
                     .size(12.0)
                     .color(SECONDARY),
             );
@@ -545,9 +555,9 @@ impl Dialog {
                     rect.center() + egui::vec2(0., 13.),
                     egui::Align2::CENTER_CENTER,
                     if self.banner.is_empty() {
-                        "Загрузить баннер (16:9)"
+                        t("spaces.settings.overview.uploadBanner")
                     } else {
-                        "Сменить баннер"
+                        t("settings.account.profile.banner.change")
                     },
                     egui::FontId::proportional(11.),
                     ui_style::MUTED,
@@ -575,13 +585,22 @@ impl Dialog {
                 ));
             } else {
                 ui_style::outline(ui, rect, 8.into(), border);
-                if ui_style::icon_button(ui, Icon::Trash, "Удалить баннер", [24., 24.], true)
-                    .clicked()
+                if ui_style::icon_button(
+                    ui,
+                    Icon::Trash,
+                    t("spaces.settings.overview.removeBanner"),
+                    [24., 24.],
+                    true,
+                )
+                .clicked()
                 {
                     self.banner.clear();
                 }
             }
-            if button.on_hover_text("Сменить баннер").clicked() {
+            if button
+                .on_hover_text(t("settings.account.profile.banner.change"))
+                .clicked()
+            {
                 self.picking = Some(ImageKind::SpaceBanner);
             }
         }
@@ -622,7 +641,7 @@ fn fields(
                 "Нет заблокированных участников"
             });
         }
-        if ui.button("Обновить").clicked() {
+        if ui.button(t("common.actions.refresh")).clicked() {
             form.review = None;
             *submit = true;
         }
@@ -647,8 +666,10 @@ fn fields(
             ui.horizontal_wrapped(|ui| {
                 if form.action == Action::Requests {
                     if let Some(id) = &entry.id {
-                        for (accept, label) in [(true, "Принять"), (false, "Отклонить")]
-                        {
+                        for (accept, label) in [
+                            (true, t("common.actions.accept")),
+                            (false, t("common.actions.decline")),
+                        ] {
                             if ui.button(label).clicked() {
                                 form.review = Some(Review::Decide(id.clone(), accept));
                                 *submit = true;
@@ -659,7 +680,7 @@ fn fields(
                     if ui.button("Подтвердить разблокировку").clicked() {
                         *submit = true;
                     }
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("common.actions.cancel")).clicked() {
                         form.review = None;
                     }
                 } else if ui.button("Разблокировать…").clicked() {
@@ -676,21 +697,21 @@ fn fields(
                     "Покинуть «{}»? Чтобы вернуться, потребуется снова вступить в пространство.",
                     form.name
                 ),
-                "Покинуть",
+                t("common.actions.leave"),
             ),
             Action::EditCategory => (
                 format!(
                     "Удалить категорию «{}»? Каналы останутся без категории.",
                     form.name
                 ),
-                "Удалить категорию",
+                t("spaces.category.settings.deleteButton"),
             ),
             _ => (
                 format!(
                     "Удалить канал «{}» и все его сообщения? Это действие нельзя отменить.",
                     form.name
                 ),
-                "Удалить канал",
+                t("spaces.channel.settings.deleteButton"),
             ),
         };
         ui.label(text);
@@ -701,7 +722,7 @@ fn fields(
             ui.spinner();
         } else {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Отмена").clicked() {
+                if ui.button(t("common.actions.cancel")).clicked() {
                     if form.removing {
                         form.removing = false;
                         form.error = None;
@@ -739,16 +760,16 @@ fn fields(
     }
     if let Some(link) = &form.invite {
         ui.add(egui::Label::new(link).wrap().selectable(true));
-        if ui_style::primary(ui, "Копировать ссылку", true).clicked() {
+        if ui_style::primary(ui, t("admin.invites.row.copyLink"), true).clicked() {
             ui.ctx().copy_text(link.clone());
         }
         return;
     }
     if form.action != Action::Invite {
         let label = if form.action == Action::JoinSpace {
-            "Код или ссылка приглашения"
+            t("auth.register.invite.placeholder")
         } else {
-            "Название"
+            t("admin.invites.form.name")
         };
         ui.label(RichText::new(label).color(SECONDARY));
         ui.add_enabled(
@@ -763,7 +784,11 @@ fn fields(
         );
     }
     if matches!(form.action, Action::JoinSpace | Action::CreateSpace) && origins.len() > 1 {
-        let origin = form.origin.as_ref().map(Url::as_str).unwrap_or("Сервер");
+        let origin = form
+            .origin
+            .as_ref()
+            .map(Url::as_str)
+            .unwrap_or(t("admin.mobile.title"));
         egui::ComboBox::from_id_salt("space-action-server")
             .selected_text(origin)
             .show_ui(ui, |ui| {
@@ -778,16 +803,16 @@ fn fields(
             });
     }
     if form.action == Action::CreateSpace {
-        ui.label("Описание");
+        ui.label(t("spaces.create.description.label"));
         ui.add(
             TextEdit::multiline(&mut form.description)
                 .desired_rows(3)
                 .desired_width(f32::INFINITY)
                 .char_limit(200),
         );
-        ui.label("Видимость");
+        ui.label(t("spaces.settings.discovery.visibility.label"));
         for (value, label) in [
-            ("private", "Только по приглашению"),
+            ("private", t("admin.general.discovery.levels.invite.label")),
             ("public", "Открыто для всех"),
             ("request", "По заявке"),
         ] {
@@ -798,7 +823,7 @@ fn fields(
         if form.action == Action::Channel {
             ui.add_enabled(
                 !form.busy,
-                egui::Checkbox::new(&mut form.voice, "Голосовой канал"),
+                egui::Checkbox::new(&mut form.voice, t("voice.status.voiceChannel")),
             );
         }
         if !form.voice {
@@ -815,13 +840,17 @@ fn fields(
                 .categories
                 .iter()
                 .find(|category| Some(&category.id) == form.category.as_ref())
-                .map_or("Без категории", |category| {
+                .map_or(t("spaces.channel.create.noCategory"), |category| {
                     category.name.as_str()
                 });
             egui::ComboBox::from_id_salt("new-channel-category")
                 .selected_text(label)
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut form.category, None, "Без категории");
+                    ui.selectable_value(
+                        &mut form.category,
+                        None,
+                        t("spaces.channel.create.noCategory"),
+                    );
                     for item in &details.categories {
                         ui.selectable_value(&mut form.category, Some(item.id.clone()), &item.name);
                     }
@@ -835,10 +864,12 @@ fn fields(
         ui.spinner();
     } else {
         let label = match form.action {
-            Action::Invite => "Создать ссылку",
+            Action::Invite => t("admin.invites.createModal.submit"),
             Action::JoinSpace => "Вступить",
-            Action::EditSpace | Action::EditChannel | Action::EditCategory => "Сохранить изменения",
-            _ => "Создать",
+            Action::EditSpace | Action::EditChannel | Action::EditCategory => {
+                t("admin.invites.editModal.submit")
+            }
+            _ => t("spaces.create.submit"),
         };
         *submit = ui_style::primary(ui, label, form.valid()).clicked();
         if matches!(form.action, Action::EditChannel | Action::EditCategory)
@@ -1600,7 +1631,7 @@ fn isolated_server_native_explore_and_manage() {
     peer.show_explore();
     peer.join_listing(origin, id.clone(), None);
     wait_for(&mut peer, &mut HashSet::new(), "public join", |app, _| {
-        app.selected_space.as_ref() == Some(&id) && !app.explore.open
+        app.selected_space.as_ref() == Some(&id) && app.home != crate::navigation::Home::Explore
     });
     open(&mut owner, Action::Category);
     owner.space_action.as_mut().unwrap().name = "category-a".into();

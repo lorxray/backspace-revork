@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{
     self, Align2, Button, Color32, Margin, Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo,
     WidgetType, vec2,
@@ -42,15 +43,12 @@ pub(crate) enum Action {
     Processing(microphone::Preferences),
 }
 
-const SYSTEM_DEFAULT: &str = "Системное по умолчанию";
-const MISSING_DEVICE: &str = "Устройство недоступно";
-
 pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action> {
     let mut action = None;
     if scope != Scope::Output {
         action = device_row(
             ui,
-            "Устройство ввода",
+            t("settings.voice.input.title"),
             state.inputs,
             state.input,
             state.default_input,
@@ -60,7 +58,7 @@ pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action
         ui_style::rule(ui);
         ui.add_space(5.0);
         let mut volume = state.volume;
-        ui.label(RichText::new("Громкость микрофона").font(semibold(15.0)));
+        ui.label(RichText::new(t("settings.voice.input.volume.label")).font(semibold(15.0)));
         if ui_style::percent_slider(ui, &mut volume, 200)
             .on_hover_text(format!("{volume}%"))
             .changed()
@@ -74,17 +72,23 @@ pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action
             }
             ui.add_space(5.0);
             ui_style::rule(ui);
-            ui.label(RichText::new("Обработка микрофона").font(semibold(15.0)));
+            ui.label(RichText::new(t("native.micFx")).font(semibold(15.0)));
             let mut processing = state.processing;
-            ui.checkbox(&mut processing.echo, "Эхоподавление");
-            ui.checkbox(&mut processing.auto_gain, "Автоматическое усиление");
-            ui.checkbox(&mut processing.rnnoise, "Шумоподавление RNNoise");
-            ui.checkbox(&mut processing.gate, "Порог активации микрофона");
+            ui.checkbox(
+                &mut processing.echo,
+                t("settings.voice.processing.echoCancellation.label"),
+            );
+            ui.checkbox(
+                &mut processing.auto_gain,
+                t("settings.voice.processing.autoGain.label"),
+            );
+            ui.checkbox(&mut processing.rnnoise, t("native.denoise"));
+            ui.checkbox(&mut processing.gate, t("native.gate"));
             if processing.gate {
                 ui.add(
                     egui::Slider::new(&mut processing.gate_db, -80..=0)
                         .suffix(" dBFS")
-                        .text("Порог"),
+                        .text(t("native.threshold")),
                 );
             }
             if processing != state.processing {
@@ -96,7 +100,7 @@ pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action
     if scope != Scope::Input {
         action = device_row(
             ui,
-            "Устройство вывода",
+            t("settings.voice.output.title"),
             state.outputs,
             state.output,
             state.default_output,
@@ -113,7 +117,7 @@ pub(crate) fn show(ui: &mut Ui, state: State<'_>, scope: Scope) -> Option<Action
             if ui
                 .add_enabled(
                     !state.loading,
-                    Button::new("Обновить устройства").frame(false),
+                    Button::new(t("native.refreshDevices")).frame(false),
                 )
                 .clicked()
             {
@@ -141,7 +145,9 @@ fn device_row(
             .find(|device| device.id == id)
             .map(|device| device.name.as_str())
     };
-    let selection = selected.map_or(SYSTEM_DEFAULT, |id| find_name(id).unwrap_or(MISSING_DEVICE));
+    let selection = selected.map_or(t("settings.voice.input.device.systemDefault"), |id| {
+        find_name(id).unwrap_or(t("native.deviceUnavailable"))
+    });
     let (rect, response) = ui.allocate_exact_size(
         vec2(ui.available_width(), 52.0),
         if enabled {
@@ -183,8 +189,8 @@ fn device_row(
         ui_style::MUTED,
     );
     response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, title));
-    let tooltip = if !enabled && title == "Устройство ввода" {
-        "Выключите микрофон, чтобы поменять устройство"
+    let tooltip = if !enabled && title == t("settings.voice.input.title") {
+        t("native.muteToSwitch")
     } else {
         selected
             .or(default_id)
@@ -210,8 +216,11 @@ fn device_row(
                 .show(ui, |ui| {
                     if ui
                         .add(
-                            Button::selectable(selected.is_none(), SYSTEM_DEFAULT)
-                                .min_size(vec2(ui.available_width(), 27.0)),
+                            Button::selectable(
+                                selected.is_none(),
+                                t("settings.voice.input.device.systemDefault"),
+                            )
+                            .min_size(vec2(ui.available_width(), 27.0)),
                         )
                         .clicked()
                     {
@@ -261,6 +270,6 @@ fn peak_meter(ui: &mut Ui, level: u16, measuring: bool) {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(40));
     } else {
-        response.on_hover_text("Индикатор работает, когда микрофон включён в звонке");
+        response.on_hover_text(t("native.micMeter"));
     }
 }

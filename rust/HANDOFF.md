@@ -4,9 +4,9 @@ The Windows x64 client is at 1.12.1. The [migration map](MAP.md) tracks feature
 coverage. The [app guide](app/README.md) has the Windows package command,
 controls and fixture configuration.
 
-The Windows candidate passed 53 Rust tests, 24 server integration scenarios
+The Windows candidate passed 64 Rust tests, 24 server integration scenarios
 and two Windows capture tests using a synthetic window and process audio.
-The Backspace 1.12.1 and LiveKit 1.9.11 fixtures exercised peer sign-in,
+The Backspace 1.12.0 and LiveKit 1.9.11 fixtures exercised peer sign-in,
 server-scoped messaging, federated friends and calls, role and permission
 changes, and changes to a live screen share. Independent Chromium and native
 peers exchanged generated audio in both directions. The desktop tests cover
@@ -16,15 +16,24 @@ An interactive Windows run still needs to cover physical devices, notification
 activation and global shortcuts. The GitHub updater can be tried with a
 published native portable asset and its matching checksum.
 
-The current pass adds space discovery, request review, channel and category
+The current client adds title bar navigation and window controls, persistent
+sidebar width and category collapse, the Backspace page and the desktop
+language selector. The new direct message picker and friend discovery use
+the existing social directory. Chat search supports the same filters as the
+ordinary client. A Windows fixture generates 16 screenshots using local
+sample data. The automated tests also render each scene in five languages
+and exercise the title bar, sidebar and search dialogs with simulated input.
+
+The client supports space discovery, request review, channel and category
 editing, a synchronized space rail, account images and privacy controls.
 Folder writes go to the primary session. An external directory entry opens
 the connection form and does not send credentials to a listed server.
 The Russian chat, account, privacy, space overview, discovery and members
 views were compared on the same synthetic data at 1200×800. Space edits
 include icon and banner changes, directory controls, ownership transfer and
-deletion. Other languages, advanced administration and
-the full set of WebView dialogs still need a separate comparison.
+deletion. Advanced administration, device errors and secondary dialogs
+still need translation and visual comparison. Font rendering and native
+popups can differ from their WebView equivalents.
 
 The text workflow and voice room lifecycle have been tested against a loopback
 Backspace server. LiveKit 1.9.11 delivered two distinct test tones between two

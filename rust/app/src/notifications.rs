@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::{collections::HashMap, time::Duration};
 
 use eframe::egui::{RichText, Ui};
@@ -308,7 +309,7 @@ pub(crate) fn menu(ui: &mut Ui, app: &App, target: Target) -> Option<Change> {
     let show = |ui: &mut Ui| {
         ui.label(RichText::new("Звук сообщений").color(SECONDARY));
         let inherited = if matches!(target, Target::Space(_)) {
-            "По умолчанию"
+            t("common.states.default")
         } else {
             "Как в пространстве"
         };
@@ -343,15 +344,15 @@ pub(crate) fn menu(ui: &mut Ui, app: &App, target: Target) -> Option<Change> {
             } else {
                 ui.label(RichText::new("Звук выключен бессрочно").color(SECONDARY));
             }
-            if ui.button("Включить звук").clicked() {
+            if ui.button(t("spaces.sidebar.userArea.undeafen")).clicked() {
                 choice = Some(json!({ "mute": null }));
             }
         }
         ui.menu_button("Выключить звук…", |ui| {
             for (label, duration) in [
-                ("На 1 час", "1h"),
-                ("На 8 часов", "8h"),
-                ("На 24 часа", "24h"),
+                (t("spaces.notifications.mute.oneHour"), "1h"),
+                (t("spaces.notifications.mute.eightHours"), "8h"),
+                (t("spaces.notifications.mute.oneDay"), "24h"),
                 ("Бессрочно", "indefinite"),
             ] {
                 if ui.button(label).clicked() {

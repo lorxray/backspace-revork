@@ -36,6 +36,8 @@ pub(crate) struct Social {
     pub(crate) list: List,
     pub(crate) tab: Tab,
     pub(crate) username: String,
+    pub(crate) people: crate::people::State,
+    pub(crate) pending_removal: Option<String>,
     pub(crate) loading: bool,
     pub(crate) busy: bool,
     pub(crate) error: Option<String>,
@@ -45,7 +47,15 @@ pub(crate) struct Social {
 
 pub(crate) enum Change {
     Send(String),
-    Respond { id: String, accept: bool },
+    SendIdentity {
+        username: String,
+        host: String,
+        id: String,
+    },
+    Respond {
+        id: String,
+        accept: bool,
+    },
     Cancel(String),
     Remove(String),
 }
@@ -93,6 +103,9 @@ impl Api {
             Change::Send(username) => self
                 .authorized(session, Method::POST, ["api", "social", "requests"])?
                 .json(&json!({"username": username})),
+            Change::SendIdentity { username, host, id } => self
+                .authorized(session, Method::POST, ["api", "social", "requests"])?
+                .json(&json!({"username": username,"homeInstance":host,"homeUserId":id})),
             Change::Respond { ref id, accept } => self
                 .authorized(session, Method::PATCH, ["api", "social", "requests", id])?
                 .json(&json!({"status": if accept { "accepted" } else { "declined" }})),
@@ -147,7 +160,7 @@ impl App {
         self.direct.social.busy = true;
         self.direct.social.notice = None;
         self.direct.social.error = None;
-        let sent = matches!(change, Change::Send(_));
+        let sent = matches!(change, Change::Send(_) | Change::SendIdentity { .. });
         let api = self.api.clone();
         self.launch(async move {
             Update::SocialChanged {
@@ -180,6 +193,7 @@ impl App {
             Ok(()) => {
                 if sent {
                     social.username.clear();
+                    social.people.invalidate();
                     social.notice = Some("Запрос отправлен");
                 }
                 self.load_social();

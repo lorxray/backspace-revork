@@ -212,6 +212,7 @@ dependencies = [
  "windows",
  "windows-core",
  "windows-future",
+ "winit",
  "winresource",
  "zeroize",
 ]

@@ -5,6 +5,7 @@ use eframe::egui::{
 
 use crate::{
     App,
+    i18n::{Language, t},
     ui::{DANGER, SECONDARY, TEXT, display_name, semibold},
     ui_audio_devices::Scope,
     ui_style::{self, Icon},
@@ -25,14 +26,14 @@ pub(crate) enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Account => "Учётная запись",
-            Self::Appearance => "Оформление",
-            Self::Voice => "Голос и видео",
-            Self::Privacy => "Приватность",
-            Self::Connections => "Подключения",
-            Self::Keybinds => "Горячие клавиши",
-            Self::Instance => "Сервер",
-            Self::Desktop => "Приложение",
+            Self::Account => t("settings.nav.tabs.account"),
+            Self::Appearance => t("settings.nav.tabs.appearance"),
+            Self::Voice => t("settings.nav.tabs.voice"),
+            Self::Privacy => t("settings.nav.tabs.privacy"),
+            Self::Connections => t("settings.nav.tabs.connections"),
+            Self::Keybinds => t("settings.nav.tabs.keybinds"),
+            Self::Instance => t("settings.nav.tabs.instance"),
+            Self::Desktop => t("settings.nav.tabs.desktop"),
         }
     }
 }
@@ -136,9 +137,9 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                                 ui.spacing_mut().item_spacing.y = 0.0;
                                 for &page in tabs {
                                     let section = match page {
-                                        Page::Account => Some("НАСТРОЙКИ ПОЛЬЗОВАТЕЛЯ"),
-                                        Page::Connections => Some("НАСТРОЙКИ ПРИЛОЖЕНИЯ"),
-                                        Page::Instance => Some("АДМИНИСТРИРОВАНИЕ"),
+                                        Page::Account => Some(t("settings.nav.userSettings")),
+                                        Page::Connections => Some(t("settings.nav.appSettings")),
+                                        Page::Instance => Some(t("settings.nav.administration")),
                                         _ => None,
                                     };
                                     if let Some(label) = section {
@@ -147,21 +148,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                                             ui_style::rule(ui);
                                             ui.add_space(8.0);
                                         }
-                                        let label = label.replace("НАСТРОЙКИ ", "НАСТРОЙКИ\n");
-                                        let (r, _) = ui.allocate_exact_size(
-                                            vec2(
-                                                ui.available_width(),
-                                                if label.contains('\n') { 38.0 } else { 24.0 },
-                                            ),
-                                            Sense::hover(),
-                                        );
-                                        ui.painter().text(
-                                            r.left_center() + vec2(12.0, 0.0),
-                                            Align2::LEFT_CENTER,
-                                            label,
-                                            semibold(10.0),
-                                            ui_style::MUTED,
-                                        );
+                                        group_header(ui, label);
                                     }
                                     if page_button(ui, page, chosen == page) {
                                         chosen = page;
@@ -183,21 +170,16 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                                     .show(ui, |ui| {
                                         logout = ui
                                             .add(
-                                                Button::new(RichText::new("Выйти").color(DANGER))
-                                                    .min_size(vec2(60.0, 36.0))
-                                                    .frame(false),
+                                                Button::new(
+                                                    RichText::new(t("settings.nav.logOut"))
+                                                        .color(DANGER),
+                                                )
+                                                .min_size(vec2(60.0, 36.0))
+                                                .frame(false),
                                             )
                                             .clicked();
                                         ui.add_space(10.0);
-                                        ui.hyperlink_to(
-                                            RichText::new(concat!(
-                                                "‹ ›  Исходный код\n      (AGPL) · v",
-                                                env!("CARGO_PKG_VERSION")
-                                            ))
-                                            .size(12.0)
-                                            .color(ui_style::MUTED),
-                                            "https://github.com/lorxray/backspace-revork",
-                                        );
+                                        source_link(ui, app);
                                     });
                             });
                     });
@@ -244,8 +226,14 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 16.0,
                 egui::Color32::from_rgb(28, 28, 37),
             );
-            close = ui_style::icon_button(&mut corner, Icon::Close, "Закрыть", [32.0, 32.0], true)
-                .clicked();
+            close = ui_style::icon_button(
+                &mut corner,
+                Icon::Close,
+                t("common.actions.close"),
+                [32.0, 32.0],
+                true,
+            )
+            .clicked();
         });
     close |= dialog.should_close();
     if current == Page::Account && (chosen != current || close) {
@@ -255,6 +243,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
         crate::federation::clear_password(app);
     }
     if app.preferences != previous {
+        app.preferences.language.activate();
         ctx.set_zoom_factor(f32::from(app.preferences.zoom) / 100.0);
         app.save_preferences();
         if previous.remember != app.preferences.remember {
@@ -270,6 +259,33 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             app.open_audio_devices();
         }
         app.settings_page = Some(chosen);
+    }
+}
+
+fn group_header(ui: &mut Ui, label: &str) {
+    Frame::NONE
+        .inner_margin(Margin::symmetric(12, 5))
+        .show(ui, |ui| {
+            let title = RichText::new(label.to_uppercase())
+                .font(semibold(10.0))
+                .color(ui_style::MUTED);
+            ui.add(egui::Label::new(title).wrap());
+        });
+}
+
+fn source_link(ui: &mut Ui, app: &App) {
+    if let Some(info) = &app.project.info {
+        crate::project::source(ui, info);
+    } else {
+        let title = format!(
+            "{} · v{}",
+            t("common.sourceCode.label"),
+            env!("CARGO_PKG_VERSION")
+        );
+        ui.hyperlink_to(
+            RichText::new(title).size(12.0).color(ui_style::MUTED),
+            "https://github.com/lorxray/backspace-revork/tree/rust",
+        );
     }
 }
 
@@ -328,7 +344,7 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
             ui.set_width(ui.available_width());
             ui.label(
                 RichText::new(if page == Page::Account {
-                    "Моя учётная запись"
+                    t("settings.account.title")
                 } else {
                     page.title()
                 })
@@ -340,26 +356,59 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                     crate::account::profile_editor(ui, app);
                     crate::password::render(ui, app);
                     card(ui, |ui| {
-                        card_title(ui, "Вход");
-                        ui.checkbox(&mut app.preferences.remember, "Запоминать вход на этом ПК");
+                        card_title(ui, t("common.actions.logIn"));
+                        ui.checkbox(&mut app.preferences.remember, t("native.remember"));
                         ui_style::rule(ui);
                         *logout = ui
                             .add(
-                                Button::new(RichText::new("Выйти из аккаунта").color(DANGER))
+                                Button::new(RichText::new(t("settings.nav.logOut")).color(DANGER))
                                     .frame(false),
                             )
                             .clicked();
                     });
                 }
                 Page::Appearance => {
+                    ui.label(
+                        RichText::new(t("common.language.label").to_uppercase())
+                            .font(semibold(11.0))
+                            .color(ui_style::MUTED),
+                    );
                     card(ui, |ui| {
-                        card_title(ui, "Масштаб интерфейса");
+                        ui.label(
+                            RichText::new(t("common.language.description"))
+                                .size(12.0)
+                                .color(SECONDARY),
+                        );
+                        egui::ComboBox::from_id_salt("language")
+                            .width(ui.available_width())
+                            .selected_text(app.preferences.language.label())
+                            .show_ui(ui, |ui| {
+                                for language in Language::ALL {
+                                    ui.selectable_value(
+                                        &mut app.preferences.language,
+                                        language,
+                                        language.label(),
+                                    );
+                                }
+                            });
+                    });
+                    ui.label(
+                        RichText::new(t("settings.interfaceScale.label").to_uppercase())
+                            .font(semibold(11.0))
+                            .color(ui_style::MUTED),
+                    );
+                    card(ui, |ui| {
+                        ui.label(
+                            RichText::new(t("settings.interfaceScale.description"))
+                                .size(12.0)
+                                .color(SECONDARY),
+                        );
                         ui.horizontal_wrapped(|ui| {
                             egui::ComboBox::from_id_salt("scale")
+                                .width((ui.available_width() - 175.0).max(85.0))
                                 .selected_text(format!("{}%", app.preferences.zoom))
                                 .show_ui(ui, |ui| {
-                                    for zoom in [50, 75, 90, 100, 110, 125, 150, 175, 200, 225, 250]
-                                    {
+                                    for zoom in [50, 75, 100, 125, 150, 175, 200, 225, 250] {
                                         ui.selectable_value(
                                             &mut app.preferences.zoom,
                                             zoom,
@@ -367,28 +416,22 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                                         );
                                     }
                                 });
-                            if ui.button("Сбросить").clicked() {
+                            if ui
+                                .add_enabled(
+                                    app.preferences.zoom != 100,
+                                    Button::new(t("settings.interfaceScale.reset")),
+                                )
+                                .clicked()
+                            {
                                 app.preferences.zoom = 100;
                             }
                         });
                     });
                     card(ui, |ui| {
-                        card_title(ui, "Оформление");
-                        ui_style::toggle(
-                            ui,
-                            "Компактный список каналов и сообщений",
-                            &mut app.preferences.compact,
-                        );
-                        ui_style::toggle(
-                            ui,
-                            "Показывать список участников",
-                            &mut app.preferences.members,
-                        );
-                        ui_style::toggle(
-                            ui,
-                            "Воспроизводить анимацию GIF",
-                            &mut app.preferences.animate,
-                        );
+                        card_title(ui, t("settings.appearance.title"));
+                        ui_style::toggle(ui, t("native.compact"), &mut app.preferences.compact);
+                        ui_style::toggle(ui, t("native.members"), &mut app.preferences.members);
+                        ui_style::toggle(ui, t("native.animation"), &mut app.preferences.animate);
                     });
                 }
                 Page::Connections => card(ui, |ui| crate::federation::connections(ui, app)),
@@ -399,9 +442,9 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                 Page::Voice => {
                     card(ui, |ui| app.audio_settings(ui, Scope::All));
                     card(ui, |ui| {
-                        card_title(ui, "Звуки Backspace");
+                        card_title(ui, t("native.sound"));
                         ui.horizontal(|ui| {
-                            ui.label("Громкость");
+                            ui.label(t("settings.voice.volume.sectionTitle"));
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(
                                     RichText::new(format!("{}%", app.preferences.sound_effects))
@@ -412,9 +455,9 @@ fn content(ui: &mut Ui, app: &mut App, page: Page, height: f32, logout: &mut boo
                         ui_style::percent_slider(ui, &mut app.preferences.sound_effects, 200);
                         ui.checkbox(
                             &mut app.preferences.all_message_sounds,
-                            "Звук для всех новых сообщений",
+                            t("native.allSounds"),
                         );
-                        if ui_style::tab(ui, "Проверить звук", false).clicked() {
+                        if ui_style::tab(ui, t("native.testSound"), false).clicked() {
                             app.play_sound(crate::sounds::Cue::Message);
                         }
                     });

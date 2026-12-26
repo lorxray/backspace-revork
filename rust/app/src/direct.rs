@@ -185,6 +185,9 @@ impl DirectEvent {
 #[derive(Default)]
 pub(crate) struct Directory {
     pub(crate) groups: crate::group_dm::State,
+    pub(crate) search_open: bool,
+    pub(crate) focus_search: bool,
+    pub(crate) search_at: Option<std::time::Instant>,
     pub(crate) social: crate::social::Social,
     pub(crate) channels: Vec<DirectChannel>,
     pub(crate) query: String,
@@ -258,7 +261,22 @@ impl Directory {
         self.sort();
     }
 
+    pub(crate) fn start_search(&mut self) {
+        self.search_open = true;
+        self.focus_search = true;
+        self.query.clear();
+        self.query_changed();
+    }
+
+    pub(crate) fn finish_search(&mut self) {
+        self.search_open = false;
+        self.focus_search = false;
+        self.query.clear();
+        self.query_changed();
+    }
+
     pub(crate) fn query_changed(&mut self) {
+        self.search_at = None;
         self.search_revision += 1;
         self.results.clear();
         self.error = None;
@@ -275,6 +293,7 @@ pub(crate) enum Update {
     },
     Open {
         selection: u64,
+        dialog_revision: Option<u64>,
         result: Result<Box<DirectChannel>, ApiError>,
     },
 }
@@ -434,6 +453,10 @@ impl App {
         self.direct.opening = true;
         self.direct.error = None;
         let selection = self.channel_selection;
+        let dialog_revision = self
+            .direct
+            .search_open
+            .then_some(self.direct.search_revision);
         let remote = self
             .session
             .as_ref()
@@ -442,6 +465,7 @@ impl App {
         self.launch(async move {
             AppUpdate::Direct(Update::Open {
                 selection,
+                dialog_revision,
                 result: api
                     .open_direct_request(&session, body)
                     .await
@@ -514,16 +538,25 @@ impl App {
                 }
             }
             Update::Search { .. } => {}
-            Update::Open { selection, result } => {
+            Update::Open {
+                selection,
+                dialog_revision,
+                result,
+            } => {
                 self.direct.opening = false;
+                if dialog_revision.is_some_and(|revision| revision != self.direct.search_revision) {
+                    if let Ok(channel) = result {
+                        self.direct.upsert(*channel);
+                    }
+                    return;
+                }
                 match result {
                     Ok(channel) => {
                         let id = channel.id.clone();
                         self.direct.upsert(*channel);
                         if self.chat_kind == ChatKind::Direct && selection == self.channel_selection
                         {
-                            self.direct.query.clear();
-                            self.direct.query_changed();
+                            self.direct.finish_search();
                             self.select_direct(id);
                         }
                     }
@@ -919,4 +952,27 @@ mod tests {
         assert_eq!(older.len(), 1);
         assert_eq!(older[0].id, sent.id);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn closing_the_picker_ignores_late_results_without_interrupting_history() {
+    let mut app = crate::ui_preview::fixture(&eframe::egui::Context::default());
+    app.switch_channel(Some("dm".into()), ChatKind::Direct);
+    app.loading_messages = true;
+    let selection = app.channel_selection;
+    app.direct.start_search();
+    app.direct.opening = true;
+    let revision = app.direct.search_revision;
+    app.direct.finish_search();
+    let channel = serde_json::from_str(r#"{"id":"new","members":[],"createdAt":0}"#).unwrap();
+    app.apply_direct_update(Update::Open {
+        selection,
+        dialog_revision: Some(revision),
+        result: Ok(Box::new(channel)),
+    });
+    assert_eq!(app.selected_channel.as_deref(), Some("dm"));
+    assert_eq!(app.channel_selection, selection);
+    assert!(app.loading_messages && !app.direct.opening && !app.direct.search_open);
+    assert!(app.direct.channels.iter().any(|c| c.id == "new"));
 }

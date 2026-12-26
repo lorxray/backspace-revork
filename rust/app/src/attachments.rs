@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -634,7 +635,8 @@ pub(crate) fn indicator(ui: &mut Ui, app: &mut App) {
                                     }
                                     Transfer::Failed(reason) => {
                                         ui.colored_label(DANGER, reason);
-                                        if current && ui.button("Повторить").clicked() {
+                                        if current && ui.button(t("common.actions.retry")).clicked()
+                                        {
                                             retry = Some(file.id);
                                         }
                                     }
@@ -674,11 +676,10 @@ pub(crate) fn stage(ui: &mut Ui, app: &mut App) {
             ui.horizontal_wrapped(|ui| {
                 for file in app.attachment_files() {
                     Frame::group(ui.style()).show(ui, |ui| {
-                        let name = file
-                            .source
-                            .path
-                            .file_name()
-                            .map_or_else(|| "Файл".into(), |name| name.to_string_lossy());
+                        let name = file.source.path.file_name().map_or_else(
+                            || t("search.filters.has.file").into(),
+                            |name| name.to_string_lossy(),
+                        );
                         ui.horizontal(|ui| {
                             ui.add_sized(
                                 [116.0, 20.0],
@@ -714,8 +715,10 @@ pub(crate) fn stage(ui: &mut Ui, app: &mut App) {
                                 if ui
                                     .add_enabled(
                                         !app.sending,
-                                        egui::Button::new(RichText::new("Повторить").color(DANGER))
-                                            .small(),
+                                        egui::Button::new(
+                                            RichText::new(t("common.actions.retry")).color(DANGER),
+                                        )
+                                        .small(),
                                     )
                                     .on_hover_text(error)
                                     .clicked()

@@ -22,6 +22,10 @@ use crate::{api::Session, audio_devices::Selection};
 #[serde(default)]
 pub(crate) struct Preferences {
     pub(crate) zoom: u16,
+    pub(crate) language: crate::i18n::Language,
+    pub(crate) seen_versions: std::collections::BTreeMap<String, String>,
+    pub(crate) sidebar_width: u16,
+    pub(crate) collapsed_categories: std::collections::BTreeSet<String>,
     pub(crate) compact: bool,
     pub(crate) members: bool,
     pub(crate) animate: bool,
@@ -38,6 +42,10 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             zoom: 100,
+            language: Default::default(),
+            seen_versions: Default::default(),
+            sidebar_width: 312,
+            collapsed_categories: Default::default(),
             compact: false,
             members: true,
             animate: true,
@@ -102,6 +110,7 @@ impl Profile {
             .and_then(|path| fs::read(path).ok())
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default();
+        preferences.sidebar_width = preferences.sidebar_width.clamp(280, 520);
         preferences.zoom = preferences.zoom.clamp(50, 250);
         preferences.sound_effects = preferences.sound_effects.min(200);
         preferences.audio.input_volume = preferences.audio.input_volume.min(200);

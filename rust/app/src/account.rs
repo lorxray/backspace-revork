@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{self, RichText, TextEdit, Ui};
 use reqwest::Method;
 use serde_json::{Map, Value, json};
@@ -156,7 +157,7 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
     };
     ui.add_space(5.0);
     ui.label(
-        RichText::new("ОФОРМЛЕНИЕ ПРОФИЛЯ")
+        RichText::new(t("native.profile"))
             .font(semibold(11.0))
             .color(ui_style::MUTED),
     );
@@ -225,12 +226,15 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                     let label = |ui: &mut Ui, text: &str| {
                         ui.label(RichText::new(text).size(12.0).color(SECONDARY));
                     };
-                    label(ui, "Аватар");
+                    label(ui, t("settings.account.profile.avatar.label"));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 12.0;
                         let (r, avatar) =
                             ui.allocate_exact_size(egui::vec2(64.0, 64.0), egui::Sense::click());
-                        if avatar.on_hover_text("Сменить аватар").clicked() {
+                        if avatar
+                            .on_hover_text(t("settings.account.profile.avatar.change"))
+                            .clicked()
+                        {
                             upload = Some(false);
                         }
                         if let Some(texture) = &avatar_texture {
@@ -249,7 +253,7 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                         }
                         if ui
                             .link(
-                                RichText::new("Сменить аватар")
+                                RichText::new(t("settings.account.profile.avatar.change"))
                                     .size(12.0)
                                     .color(crate::ui::ACCENT),
                             )
@@ -271,12 +275,15 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                         }
                     });
                     ui.add_space(4.0);
-                    label(ui, "Баннер");
+                    label(ui, t("settings.account.profile.banner.label"));
                     let (r, button) = ui.allocate_exact_size(
                         egui::vec2(ui.available_width(), 72.0),
                         egui::Sense::click(),
                     );
-                    if button.on_hover_text("Сменить баннер").clicked() {
+                    if button
+                        .on_hover_text(t("settings.account.profile.banner.change"))
+                        .clicked()
+                    {
                         upload = Some(true);
                     }
                     paint_banner(ui, r, 0.5, 8.into());
@@ -285,7 +292,7 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .link(
-                                RichText::new("Сменить баннер")
+                                RichText::new(t("settings.account.profile.banner.change"))
                                     .size(12.0)
                                     .color(crate::ui::ACCENT),
                             )
@@ -297,7 +304,7 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                             && ui_style::icon_button(
                                 ui,
                                 ui_style::Icon::Trash,
-                                "Удалить баннер",
+                                t("spaces.settings.overview.removeBanner"),
                                 [24.0, 26.0],
                                 true,
                             )
@@ -306,9 +313,9 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                             values.banner.clear();
                         }
                     });
-                    label(ui, "Цвет аватара");
+                    label(ui, t("settings.account.profile.avatarColor.label"));
                     avatar_colors(ui, &mut values.avatar_color, crate::ui::avatar_gradient);
-                    label(ui, "Цвет баннера");
+                    label(ui, t("settings.account.profile.bannerColor.label"));
                     let presets = [
                         [
                             "#047857", "#4338ca", "#7c3aed", "#c2410c", "#be185d", "#0e7490",
@@ -365,7 +372,7 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                             values.avatar_color.clear();
                         }
                     });
-                    ui.label("Отображаемое имя");
+                    ui.label(t("common.labels.displayName"));
                     ui.add(
                         TextEdit::singleline(&mut values.name)
                             .char_limit(32)
@@ -385,26 +392,32 @@ pub(crate) fn profile_editor(ui: &mut Ui, app: &mut App) {
                         .char_limit(128)
                         .desired_width(f32::INFINITY),
                 );
-                const STATUSES: [(&str, &str); 3] = [
-                    ("online", "В сети"),
-                    ("idle", "Неактивен"),
-                    ("dnd", "Не беспокоить"),
+                let statuses: [(&str, &str); 3] = [
+                    ("online", t("common.states.online")),
+                    ("idle", t("common.states.idle")),
+                    ("dnd", t("common.states.doNotDisturb")),
                 ];
-                let label = STATUSES
+                let label = statuses
                     .iter()
                     .find(|(value, _)| *value == values.status)
-                    .map_or("Статус", |(_, label)| *label);
+                    .map_or(t("settings.account.details.status.label"), |(_, label)| {
+                        *label
+                    });
                 egui::ComboBox::from_id_salt("account-status")
                     .selected_text(label)
                     .show_ui(ui, |ui| {
-                        for (status, label) in STATUSES {
+                        for (status, label) in statuses {
                             ui.selectable_value(&mut values.status, status.to_owned(), label);
                         }
                     });
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
-                    save = ui_style::primary(ui, "Сохранить изменения", *values != draft.original)
-                        .clicked();
+                    save = ui_style::primary(
+                        ui,
+                        t("admin.invites.editModal.submit"),
+                        *values != draft.original,
+                    )
+                    .clicked();
                     if *values != draft.original {
                         reset = ui.button("Отменить").clicked();
                     }
@@ -628,15 +641,15 @@ pub(crate) fn privacy(ui: &mut Ui, app: &mut App) {
         (
             "ПОИСК",
             "discoverable",
-            "Разрешить другим находить мой профиль",
-            "Если включено, ваш профиль показывается в разделе «Поиск людей». Добавить вас по точному имени пользователя можно всегда.",
+            t("settings.privacy.discovery.label"),
+            t("settings.privacy.discovery.description"),
             session.user.discoverable,
         ),
         (
             "СТАТУС АКТИВНОСТИ",
             "showActivity",
-            "Показывать статус активности",
-            "Разрешить другим видеть, чем вы заняты: например, в какие игры играете или какую музыку слушаете.",
+            t("settings.privacy.activity.label"),
+            t("settings.privacy.activity.description"),
             session.user.show_activity,
         ),
     ];

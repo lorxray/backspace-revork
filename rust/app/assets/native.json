@@ -1,0 +1,385 @@
+{
+  "menu": ["Menu","Меню","Menü","Menu","菜单"],
+  "answer": ["Answer","Ответить","Annehmen","Atender","接听"],
+  "callUsers": ["Call participants","Участники звонка","Anrufteilnehmer","Participantes da chamada","通话成员"],
+  "membersUnavailable": ["Members unavailable","Список участников недоступен","Mitgliederliste nicht verfügbar","Lista de membros indisponível","成员列表不可用"],
+  "editOwner": ["Edit owner title","Изменить название роли владельца","Besitzertitel ändern","Editar título do proprietário","编辑所有者称号"],
+  "manageMember": ["Manage member","Управление участником","Mitglied verwalten","Gerenciar membro","管理成员"],
+  "game": ["Playing ","Играет в ","Spielt ","Jogando ","正在玩 "],
+  "listening": ["Listening to ","Слушает ","Hört ","Ouvindo ","正在收听 "],
+  "live": ["Live · ","В эфире · ","Live · ","Ao vivo · ","直播中 · "],
+  "watching": ["Watching ","Смотрит ","Schaut ","Assistindo ","正在观看 "],
+  "notifySpace": ["Right-click for space notifications","Уведомления пространства — правый клик","Rechtsklick für Bereichsbenachrichtigungen","Clique com o botão direito para ver as notificações do espaço","右键管理空间通知"],
+  "categoryAccess": ["Category permissions…","Права категории…","Kategorieberechtigungen…","Permissões da categoria…","分类权限…"],
+  "channelAccess": ["Channel permissions…","Права канала…","Kanalberechtigungen…","Permissões do canal…","频道权限…"],
+  "deaf": ["Deafened","Звук выключен","Ton aus","Áudio desativado","已静音"],
+  "micMuted": ["Muted","Микрофон выключен","Mikrofon aus","Microfone desativado","麦克风已关闭"],
+  "videoOn": ["Camera on","Камера включена","Kamera an","Câmera ligada","摄像头已打开"],
+  "startingMic": ["Starting microphone…","Микрофон запускается…","Mikrofon wird gestartet…","Iniciando microfone…","正在启动麦克风…"],
+  "cancelPick": ["Cancel selection","Отменить выбор","Auswahl abbrechen","Cancelar seleção","取消选择"],
+  "cancelStream": ["Cancel sharing","Отменить демонстрацию","Freigabe abbrechen","Cancelar compartilhamento","取消共享"],
+  "stoppingStream": ["Stopping share…","Демонстрация завершается…","Freigabe wird beendet…","Encerrando compartilhamento…","正在停止共享…"],
+  "applying": ["Applying settings…","Применяем настройки…","Einstellungen werden übernommen…","Aplicando configurações…","正在应用设置…"],
+  "micFx": ["Microphone processing","Обработка микрофона","Mikrofonverarbeitung","Processamento do microfone","麦克风处理"],
+  "denoise": ["RNNoise suppression","Шумоподавление RNNoise","RNNoise-Rauschunterdrückung","Supressão de ruído RNNoise","RNNoise 降噪"],
+  "gate": ["Voice activation threshold","Порог активации микрофона","Schwelle für Sprachaktivierung","Limite de ativação por voz","语音激活阈值"],
+  "threshold": ["Threshold","Порог","Schwelle","Limite","阈值"],
+  "refreshDevices": ["Refresh devices","Обновить устройства","Geräte aktualisieren","Atualizar dispositivos","刷新设备"],
+  "muteToSwitch": ["Mute your microphone to change devices","Выключите микрофон, чтобы поменять устройство","Zum Gerätewechsel Mikrofon stummschalten","Silencie o microfone para trocar de dispositivo","请先将麦克风静音再切换设备"],
+  "micMeter": ["The meter is active when your mic is on in a call","Индикатор работает, когда микрофон включён в звонке","Pegelanzeige bei aktivem Mikrofon im Anruf","O indicador funciona com o microfone ativo na chamada","通话中开启麦克风后显示音量"],
+  "deviceUnavailable": ["Device unavailable","Устройство недоступно","Gerät nicht verfügbar","Dispositivo indisponível","设备不可用"],
+  "zoomOut": ["Zoom out","Уменьшить","Verkleinern","Reduzir zoom","缩小"],
+  "zoomReset": ["Reset zoom","Сбросить масштаб","Zoom zurücksetzen","Redefinir zoom","重置缩放"],
+  "zoomIn": ["Zoom in","Увеличить","Vergrößern","Aumentar zoom","放大"],
+  "toCall": ["Back to participants","К участникам","Zu den Teilnehmern","Voltar aos participantes","返回成员列表"],
+  "silent": ["Muted","Без звука","Stumm","Sem som","静音"],
+  "high": ["High","Высокое","Hoch","Alta","高"],
+  "low": ["Low","Низкое","Niedrig","Baixa","低"],
+  "showMini": ["Show mini player","Показать мини-плеер","Miniplayer anzeigen","Mostrar miniplayer","显示迷你播放器"],
+  "hideMini": ["Collapse mini player","Свернуть мини-плеер","Miniplayer einklappen","Recolher miniplayer","收起迷你播放器"],
+  "videoEnded": ["Stream ended","Видеопоток завершён","Stream beendet","Transmissão encerrada","直播已结束"],
+  "videoWaiting": ["Waiting for video…","Ожидаем видеопоток…","Warten auf Video…","Aguardando vídeo…","正在等待视频…"],
+  "noVideo": ["No video received yet","Видеопоток пока не поступил","Noch kein Video empfangen","Nenhum vídeo recebido ainda","尚未收到视频"],
+  "noSource": ["Source unavailable","Источник недоступен","Quelle nicht verfügbar","Fonte indisponível","来源不可用"],
+  "streamUnavailable": ["Stream source currently unavailable","Источник трансляции сейчас недоступен","Streamquelle derzeit nicht verfügbar","Fonte da transmissão indisponível","直播源暂不可用"],
+  "sourceChanging": ["The current source stays visible until the new one is ready.","Текущий источник останется виден, пока новый готовится.","Die aktuelle Quelle bleibt sichtbar, bis die neue bereit ist.","A fonte atual fica visível até que a nova esteja pronta.","新来源就绪前会继续显示当前来源。"],
+  "windowsPicker": ["Windows picker","Выбор Windows","Windows-Auswahl","Seletor do Windows","Windows 选择器"],
+  "noSources": ["No sources available","Нет доступных источников","Keine Quellen verfügbar","Nenhuma fonte disponível","没有可用来源"],
+  "previewLoading": ["Loading preview…","Загрузка предпросмотра…","Vorschau wird geladen…","Carregando prévia…","正在加载预览…"],
+  "previewMissing": ["Preview unavailable","Предпросмотр недоступен","Vorschau nicht verfügbar","Prévia indisponível","预览不可用"],
+  "mbps": [" Mbps"," Мбит/с"," Mbit/s"," Mbps"," Mbps"],
+  "shareAudioNote": ["Viewers hear your computer audio except Backspace.","Зрители слышат звук компьютера, кроме звуков Backspace.","Zuschauer hören den Systemton außer Backspace.","O público ouve o áudio do computador, exceto o do Backspace.","观众可听到除 Backspace 外的系统声音。"],
+  "screenAudioOnly": ["Select a screen to share system audio.","Системный звук доступен при выборе экрана.","Wähle einen Bildschirm für den Systemton.","Selecione uma tela para compartilhar o áudio do sistema.","选择屏幕后可共享系统声音。"],
+  "disconnected": ["Disconnected","Нет соединения","Getrennt","Desconectado","连接已断开"],
+  "gifLink": ["Send a GIF by link","Отправить GIF по ссылке","GIF per Link senden","Enviar GIF por link","通过链接发送 GIF"],
+  "sendGif": ["Send GIF","Отправить GIF","GIF senden","Enviar GIF","发送 GIF"],
+  "moreGifs": ["More GIFs","Ещё GIF","Weitere GIFs","Mais GIFs","更多 GIF"],
+  "gifDisabled": ["GIF search is disabled on this server. Paste a link instead.","Поиск GIF отключён на сервере. Можно вставить ссылку.","Die GIF-Suche ist deaktiviert. Füge einen Link ein.","Busca de GIFs desativada neste servidor. Cole um link.","此服务器已关闭 GIF 搜索，可粘贴链接。"],
+  "gifHttps": ["HTTPS link to a GIF","HTTPS-ссылка на GIF","HTTPS-Link zum GIF","Link HTTPS do GIF","GIF 的 HTTPS 链接"],
+  "imageMissing": ["Image unavailable","Изображение недоступно","Bild nicht verfügbar","Imagem indisponível","图片不可用"],
+  "cameraListError": ["Could not list cameras.","Не удалось получить список камер.","Kameras konnten nicht aufgelistet werden.","Não foi possível listar as câmeras.","无法获取摄像头列表。"],
+  "cameraStopped": ["Camera stopped unexpectedly.","Камера остановилась неожиданно.","Kamera wurde unerwartet gestoppt.","A câmera parou inesperadamente.","摄像头意外停止。"],
+  "cameraStopping": ["Stopping camera…","Камера выключается…","Kamera wird ausgeschaltet…","Desligando câmera…","正在关闭摄像头…"],
+  "cancelCamera": ["Cancel camera startup","Отменить включение камеры","Kamerastart abbrechen","Cancelar ativação da câmera","取消启动摄像头"],
+  "channelTopic": ["Channel topic","Тема канала","Kanalthema","Assunto do canal","频道主题"],
+  "unreadLabel": ["Unread messages","Непрочитанные сообщения","Ungelesene Nachrichten","Mensagens não lidas","未读消息"],
+  "readyToStart": ["Ready to share","Готово к запуску","Bereit zum Teilen","Pronto para compartilhar","准备共享"],
+  "shareSound": ["Audio","Звук","Ton","Áudio","声音"],
+  "showContext": ["Show in context","Показать в контексте","Im Kontext anzeigen","Mostrar no contexto","查看上下文"],
+  "invalidDate": ["Check the dates (YYYY-MM-DD)","Проверьте даты (ГГГГ-ММ-ДД)","Datum prüfen (JJJJ-MM-TT)","Confira as datas (AAAA-MM-DD)","请检查日期 (YYYY-MM-DD)"],
+  "minimize": [
+    "Minimize",
+    "Свернуть",
+    "Minimieren",
+    "Minimizar",
+    "最小化"
+  ],
+  "maximize": [
+    "Maximize",
+    "Развернуть",
+    "Maximieren",
+    "Maximizar",
+    "最大化"
+  ],
+  "restore": [
+    "Restore",
+    "Восстановить",
+    "Wiederherstellen",
+    "Restaurar",
+    "还原"
+  ],
+  "server": [
+    "Server address",
+    "Адрес сервера",
+    "Serveradresse",
+    "Endereço do servidor",
+    "服务器地址"
+  ],
+  "register": [
+    "Sign up",
+    "Зарегистрироваться",
+    "Registrieren",
+    "Cadastrar",
+    "注册"
+  ],
+  "registerHint": [
+    "Enter your details to join the server",
+    "Укажите данные для регистрации на сервере",
+    "Gib deine Daten für die Registrierung ein",
+    "Insira seus dados para entrar no servidor",
+    "填写信息以注册此服务器"
+  ],
+  "signInPrompt": [
+    "Already have an account? Log in",
+    "Уже есть аккаунт? Войти",
+    "Schon registriert? Anmelden",
+    "Já tem uma conta? Entrar",
+    "已有账号？登录"
+  ],
+  "invite": [
+    "Invitation, if required by the server",
+    "Приглашение, если его требует сервер",
+    "Einladung, falls erforderlich",
+    "Convite, se exigido pelo servidor",
+    "邀请码（如服务器要求）"
+  ],
+  "compact": [
+    "Compact channels and messages",
+    "Компактный список каналов и сообщений",
+    "Kompakte Kanäle und Nachrichten",
+    "Canais e mensagens compactos",
+    "紧凑显示频道和消息"
+  ],
+  "members": [
+    "Show the member list",
+    "Показывать список участников",
+    "Mitgliederliste anzeigen",
+    "Mostrar lista de membros",
+    "显示成员列表"
+  ],
+  "animation": [
+    "Play animated GIFs",
+    "Воспроизводить анимацию GIF",
+    "GIFs animieren",
+    "Reproduzir GIFs animados",
+    "播放 GIF 动画"
+  ],
+  "remember": [
+    "Remember this account on this PC",
+    "Запоминать вход на этом ПК",
+    "Anmeldung auf diesem PC speichern",
+    "Lembrar a conta neste computador",
+    "在此电脑上记住登录状态"
+  ],
+  "sound": [
+    "Backspace sounds",
+    "Звуки Backspace",
+    "Backspace-Töne",
+    "Sons do Backspace",
+    "Backspace 音效"
+  ],
+  "allSounds": [
+    "Play a sound for all new messages",
+    "Звук для всех новых сообщений",
+    "Ton für alle neuen Nachrichten",
+    "Som para todas as novas mensagens",
+    "所有新消息都播放提示音"
+  ],
+  "testSound": [
+    "Test sound",
+    "Проверить звук",
+    "Ton testen",
+    "Testar som",
+    "测试声音"
+  ],
+  "newGroup": [
+    "New group chat",
+    "Новый групповой диалог",
+    "Neuer Gruppenchat",
+    "Nova conversa em grupo",
+    "新建群聊"
+  ],
+  "refreshDms": [
+    "Refresh conversations",
+    "Обновить список диалогов",
+    "Unterhaltungen aktualisieren",
+    "Atualizar conversas",
+    "刷新会话列表"
+  ],
+  "manageGroup": [
+    "Manage group",
+    "Управление группой",
+    "Gruppe verwalten",
+    "Gerenciar grupo",
+    "管理群组"
+  ],
+  "closeDm": [
+    "Close conversation",
+    "Закрыть диалог",
+    "Unterhaltung schließen",
+    "Fechar conversa",
+    "关闭会话"
+  ],
+  "openDm": [
+    "Opening conversation…",
+    "Открываем диалог…",
+    "Unterhaltung wird geöffnet…",
+    "Abrindo conversa…",
+    "正在打开会话…"
+  ],
+  "quickShare": [
+    "Choose a source in Windows and share without audio",
+    "Выбрать источник в Windows и начать показ без звука",
+    "Quelle in Windows wählen und ohne Ton teilen",
+    "Escolher fonte no Windows e compartilhar sem áudio",
+    "在 Windows 中选择共享源（不含声音）"
+  ],
+  "callOnly": [
+    "Audio controls are available during a call",
+    "Управление звуком доступно в звонке",
+    "Audio nur im Anruf verfügbar",
+    "Controles de áudio disponíveis em chamadas",
+    "通话中可使用音频控件"
+  ],
+  "watch": [
+    "Watch stream",
+    "Смотреть стрим",
+    "Stream ansehen",
+    "Assistir à transmissão",
+    "观看直播"
+  ],
+  "video": [
+    "Participant video",
+    "Видео участников",
+    "Videos der Teilnehmer",
+    "Vídeo dos participantes",
+    "参与者视频"
+  ],
+  "today": [
+    "Today",
+    "Сегодня",
+    "Heute",
+    "Hoje",
+    "今天"
+  ],
+  "yesterday": [
+    "Yesterday",
+    "Вчера",
+    "Gestern",
+    "Ontem",
+    "昨天"
+  ],
+  "older": [
+    "Load older messages",
+    "Загрузить предыдущие",
+    "Ältere Nachrichten laden",
+    "Carregar mensagens anteriores",
+    "加载更早的消息"
+  ],
+  "dm": [
+    "Choose a conversation",
+    "Выберите диалог",
+    "Unterhaltung auswählen",
+    "Escolha uma conversa",
+    "选择会话"
+  ],
+  "member": [
+    "Member",
+    "Участник",
+    "Mitglied",
+    "Membro",
+    "成员"
+  ],
+  "user": [
+    "User",
+    "Пользователь",
+    "Benutzer",
+    "Usuário",
+    "用户"
+  ],
+  "attachment": [
+    "Attach files · Right-click to paste",
+    "Прикрепить файлы · ПКМ — вставить из буфера",
+    "Dateien anhängen · Rechtsklick zum Einfügen",
+    "Anexar arquivos · Botão direito para colar",
+    "附加文件 · 右键粘贴"
+  ],
+  "paste": [
+    "Paste file or image",
+    "Вставить файл или изображение",
+    "Datei oder Bild einfügen",
+    "Colar arquivo ou imagem",
+    "粘贴文件或图片"
+  ],
+  "emotes": [
+    "Emoji and stickers",
+    "Эмодзи и стикеры",
+    "Emoji und Sticker",
+    "Emojis e figurinhas",
+    "表情和贴纸"
+  ],
+  "search": [
+    "Search messages (Ctrl+F)",
+    "Поиск по сообщениям (Ctrl+F)",
+    "Nachrichten suchen (Strg+F)",
+    "Pesquisar mensagens (Ctrl+F)",
+    "搜索消息 (Ctrl+F)"
+  ],
+  "message": [
+    "Message",
+    "Сообщение",
+    "Nachricht",
+    "Mensagem",
+    "消息"
+  ],
+  "compose": [
+    "Message {{name}}",
+    "Написать в {{name}}",
+    "Nachricht an {{name}}",
+    "Mensagem para {{name}}",
+    "发送消息至 {{name}}"
+  ],
+  "active": [
+    "ACTIVE NOW",
+    "СЕЙЧАС АКТИВНЫ",
+    "JETZT AKTIV",
+    "ATIVOS AGORA",
+    "当前活跃"
+  ],
+  "profile": [
+    "PROFILE",
+    "ОФОРМЛЕНИЕ ПРОФИЛЯ",
+    "PROFIL",
+    "PERFIL",
+    "个人资料"
+  ],
+  "noSpaces": [
+    "No spaces",
+    "Нет пространств",
+    "Keine Räume",
+    "Nenhum espaço",
+    "没有空间"
+  ],
+  "noChannels": [
+    "No channels available",
+    "Нет доступных каналов",
+    "Keine Kanäle verfügbar",
+    "Nenhum canal disponível",
+    "没有可用频道"
+  ],
+  "call": [
+    "Calling…",
+    "Вызов…",
+    "Anrufen…",
+    "Chamando…",
+    "正在呼叫…"
+  ],
+  "joining": [
+    "Connecting to call…",
+    "Подключение к звонку…",
+    "Anruf wird verbunden…",
+    "Conectando à chamada…",
+    "正在连接通话…"
+  ],
+  "cancelCall": [
+    "Cancel connection",
+    "Отменить подключение",
+    "Verbindung abbrechen",
+    "Cancelar conexão",
+    "取消连接"
+  ],
+  "mic": [
+    "Microphone settings",
+    "Настройки микрофона",
+    "Mikrofoneinstellungen",
+    "Configurações do microfone",
+    "麦克风设置"
+  ],
+  "output": [
+    "Audio output settings",
+    "Настройки вывода звука",
+    "Audioausgabe",
+    "Configurações de saída de áudio",
+    "音频输出设置"
+  ]
+}

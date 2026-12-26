@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{
     self, Button, Context, Frame, Id, Margin, Rect, RichText, ScrollArea, Sense, TextEdit, Ui, vec2,
 };
@@ -32,12 +33,12 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             let width = (ctx.content_rect().width() - 46.0).clamp(270.0, 570.0);
             ui.set_width(width);
             ui.horizontal(|ui| {
-                ui.heading("Отправить GIF");
+                ui.heading(t("native.sendGif"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     close = ui_style::icon_button(
                         ui,
                         Icon::Close,
-                        "Закрыть",
+                        t("common.actions.close"),
                         [28.0, 28.0],
                         !app.gif_picker.saving,
                     )
@@ -50,10 +51,10 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                     let width = (ui.available_width() - 70.0).max(100.0);
                     let input = ui.add(
                         TextEdit::singleline(&mut app.gif_picker.query)
-                            .hint_text("Поиск GIF в Klipy")
+                            .hint_text(t("chat.gif.searchPlaceholder"))
                             .desired_width(width),
                     );
-                    search = ui.button("Найти").clicked()
+                    search = ui.button(t("common.actions.search")).clicked()
                         || (input.lost_focus()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter)));
                     if app.gif_picker.busy {
@@ -87,25 +88,25 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                             });
                         }
                         if app.gif_picker.results.is_empty() && !app.gif_picker.busy {
-                            ui.label(RichText::new("GIF не найдены").color(SECONDARY));
+                            ui.label(RichText::new(t("chat.gif.noResults")).color(SECONDARY));
                         }
                         if !app.gif_picker.next.is_empty() {
                             more = ui
-                                .add_enabled(!app.gif_picker.busy, Button::new("Ещё GIF"))
+                                .add_enabled(
+                                    !app.gif_picker.busy,
+                                    Button::new(t("native.moreGifs")),
+                                )
                                 .clicked();
                         }
                     });
             } else {
-                ui.label(
-                    RichText::new("Поиск GIF отключён на сервере. Можно вставить ссылку.")
-                        .color(SECONDARY),
-                );
+                ui.label(RichText::new(t("native.gifDisabled")).color(SECONDARY));
             }
             ui.add_space(8.0);
             ui.add_enabled(
                 !app.gif_picker.saving,
                 TextEdit::singleline(&mut app.gif_picker.link)
-                    .hint_text("HTTPS-ссылка на GIF")
+                    .hint_text(t("native.gifHttps"))
                     .desired_width(f32::INFINITY),
             );
             let ready = crate::gifs::chat_url(&app.gif_picker.link).is_some();
@@ -114,7 +115,12 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             }
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui_style::primary(ui, "Отправить", ready && !app.gif_picker.saving).clicked()
+                    if ui_style::primary(
+                        ui,
+                        t("chat.composer.send"),
+                        ready && !app.gif_picker.saving,
+                    )
+                    .clicked()
                     {
                         submit = Some(app.gif_picker.link.clone());
                     }
@@ -181,7 +187,7 @@ pub(crate) fn channel_image(
         })
         .show(ui, |ui| {
             let Some(url) = url else {
-                return (can_manage && ui_style::tab(ui, "Задать вайб", false).clicked())
+                return (can_manage && ui_style::tab(ui, t("voice.vibe.set"), false).clicked())
                     .then_some(ChannelVibeAction::Edit);
             };
             let width = ui.available_width().max(40.0);
@@ -205,7 +211,7 @@ pub(crate) fn channel_image(
             if ui_style::icon_button(
                 &mut toolbar,
                 Icon::Edit,
-                "Изменить вайб",
+                t("voice.vibe.change"),
                 [29.0, 30.0],
                 true,
             )
@@ -215,7 +221,7 @@ pub(crate) fn channel_image(
             } else if ui_style::icon_button(
                 &mut toolbar,
                 Icon::Trash,
-                "Убрать вайб",
+                t("voice.vibe.remove"),
                 [29.0, 30.0],
                 true,
             )
@@ -272,9 +278,9 @@ pub(crate) fn paint(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 if matches!(state, LoadImage::Loading) {
-                    "Загрузка…"
+                    t("common.states.loading")
                 } else {
-                    "Изображение недоступно"
+                    t("native.imageMissing")
                 },
                 egui::FontId::proportional(11.0),
                 SECONDARY,

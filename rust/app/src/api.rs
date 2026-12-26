@@ -73,6 +73,10 @@ pub struct User {
     pub(crate) bio: Option<String>,
     pub(crate) custom_status: Option<String>,
     #[serde(default)]
+    pub(crate) mutual_friend_count: usize,
+    #[serde(default)]
+    pub(crate) mutual_space_count: usize,
+    #[serde(default)]
     pub(crate) is_admin: bool,
     #[serde(default)]
     pub(crate) federation_home_orphaned: bool,
@@ -146,9 +150,13 @@ fn nullable_content<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String
 }
 
 #[derive(Deserialize)]
-struct InstanceInfo {
-    name: String,
-    version: String,
+#[serde(rename_all = "camelCase")]
+pub(crate) struct InstanceInfo {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) source_code_url: Option<String>,
+    #[serde(default)]
+    pub(crate) support_card_enabled: bool,
 }
 
 #[derive(Deserialize)]
@@ -248,6 +256,13 @@ impl Api {
             discovery,
             requests,
         })
+    }
+
+    pub(crate) async fn instance_info(&self, origin: &Url) -> Result<InstanceInfo, ApiError> {
+        let url = endpoint(origin, ["api", "instance", "info"])?;
+        let response = checked_response(self.requests.get(url)).await?;
+        let body = limited_body(response, INSTANCE_INFO_LIMIT).await?;
+        serde_json::from_slice(&body).map_err(|_| ApiError::InvalidInstance)
     }
 
     pub(crate) async fn verify_instance(&self, address: &str) -> Result<Url, ApiError> {

@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
@@ -26,12 +27,12 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             ui.spacing_mut().item_spacing.y = 9.0;
             let top = ui.cursor().top();
             ui.horizontal(|ui| {
-                ui.label(RichText::new("Задать вайб").font(semibold(22.0)));
+                ui.label(RichText::new(t("voice.vibe.set")).font(semibold(22.0)));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     close = ui_style::icon_button(
                         ui,
                         Icon::Close,
-                        "Закрыть",
+                        t("common.actions.close"),
                         [28.0, 28.0],
                         !app.gif_picker.saving,
                     )
@@ -45,10 +46,11 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 vec2(width, 36.0),
                 Layout::left_to_right(Align::Center),
                 |ui| {
-                    if ui_style::tab(ui, "Выбор GIF", !app.gif_picker.link_tab).clicked() {
+                    if ui_style::tab(ui, t("voice.vibe.gifTab"), !app.gif_picker.link_tab).clicked()
+                    {
                         app.gif_picker.link_tab = false;
                     }
-                    if ui_style::tab(ui, "Вставить ссылку", app.gif_picker.link_tab).clicked()
+                    if ui_style::tab(ui, t("voice.vibe.linkTab"), app.gif_picker.link_tab).clicked()
                     {
                         app.gif_picker.link_tab = true;
                     }
@@ -108,7 +110,7 @@ fn selection(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
         .show(ui, |ui| {
             let input = ui.add(
                 TextEdit::singleline(&mut app.gif_picker.query)
-                    .hint_text("Поиск в KLIPY")
+                    .hint_text(t("chat.gif.searchPlaceholder"))
                     .margin(vec2(12.0, 8.0))
                     .desired_width(f32::INFINITY),
             );
@@ -161,11 +163,14 @@ fn selection(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
                         && app.gif_picker.error.is_none()
                         && !search
                     {
-                        ui.label(RichText::new("GIF не найдены").color(SECONDARY));
+                        ui.label(RichText::new(t("chat.gif.noResults")).color(SECONDARY));
                     }
                     if !app.gif_picker.next.is_empty() {
                         more = ui
-                            .add_enabled(!app.gif_picker.busy, egui::Button::new("Ещё GIF"))
+                            .add_enabled(
+                                !app.gif_picker.busy,
+                                egui::Button::new(t("native.moreGifs")),
+                            )
                             .clicked();
                     }
                 } else if let Some(query) = categories(ui, app) {
@@ -177,7 +182,7 @@ fn selection(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new("При поддержке Klipy")
+                        RichText::new(t("chat.gif.attribution"))
                             .size(11.0)
                             .color(ui_style::MUTED),
                     );
@@ -217,7 +222,7 @@ fn link(ui: &mut Ui, app: &mut App, height: f32) -> Option<String> {
     let save = ui
         .horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui_style::primary(ui, "Сохранить", ready).clicked()
+                ui_style::primary(ui, t("common.actions.save"), ready).clicked()
             })
             .inner
         })
@@ -232,7 +237,7 @@ fn recent(ui: &mut Ui, app: &App, height: f32) -> Option<String> {
         return None;
     }
     ui.label(
-        RichText::new("Недавние")
+        RichText::new(t("voice.vibe.recent"))
             .font(semibold(13.0))
             .color(SECONDARY),
     );

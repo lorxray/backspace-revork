@@ -1,6 +1,7 @@
 //! Settings for the selected space share one draft across the overview,
 //! discovery and member sections. Authority and uploads follow its origin.
 use super::{Action, Dialog, Icon, open, ui_style};
+use crate::i18n::t;
 use crate::{
     App, Update,
     api::{ApiError, Space, read_json},
@@ -23,9 +24,9 @@ enum Page {
 impl Page {
     fn title(self) -> &'static str {
         match self {
-            Self::Overview => "Основное",
-            Self::Discovery => "Обнаружение",
-            Self::Members => "Участники",
+            Self::Overview => t("spaces.settings.nav.tabs.overview"),
+            Self::Discovery => t("spaces.settings.nav.tabs.discovery"),
+            Self::Members => t("common.labels.members"),
         }
     }
 }
@@ -214,14 +215,14 @@ impl Dialog {
                         .desired_width(f32::INFINITY),
                 );
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("common.actions.cancel")).clicked() {
                         self.cancel_owner_action();
                         return;
                     }
                     let action = if self.removing {
                         "Удалить пространство навсегда"
                     } else {
-                        "Передать права владельца"
+                        t("spaces.settings.overview.transfer.button")
                     };
                     if ui
                         .add_enabled(
@@ -240,20 +241,54 @@ impl Dialog {
                         "Сохраните или отмените изменения перед сменой владельца или удалением.",
                     );
                 }
-                ui.add_enabled_ui(clean,|ui| {
-                    ui.label(RichText::new("Передать права владельца другому участнику. Вы станете обычным участником.").size(12.).color(ui_style::MUTED));
-                    let transfer=egui::Button::new(RichText::new("Передать права владельца").font(semibold(14.)).color(Color32::WHITE))
-                        .fill(Color32::from_rgb(252,211,77)).corner_radius(5).min_size(vec2(ui.available_width().min(221.),36.));
-                    if ui.add_enabled(details.members.iter().any(|m|m.user_id!=details.owner_id),transfer).clicked() {
-                        self.target=Some(String::new());
+                ui.add_enabled_ui(clean, |ui| {
+                    ui.label(
+                        RichText::new(t("spaces.settings.overview.transfer.description"))
+                            .size(12.)
+                            .color(ui_style::MUTED),
+                    );
+                    let transfer = egui::Button::new(
+                        RichText::new(t("spaces.settings.overview.transfer.button"))
+                            .font(semibold(14.))
+                            .color(Color32::WHITE),
+                    )
+                    .fill(Color32::from_rgb(252, 211, 77))
+                    .corner_radius(5)
+                    .min_size(vec2(ui.available_width().min(221.), 36.));
+                    if ui
+                        .add_enabled(
+                            details
+                                .members
+                                .iter()
+                                .any(|m| m.user_id != details.owner_id),
+                            transfer,
+                        )
+                        .clicked()
+                    {
+                        self.target = Some(String::new());
                     }
                     ui.add_space(6.);
                     ui_style::rule(ui);
                     ui.add_space(6.);
-                    ui.label(RichText::new("Удалить это пространство и все его данные навсегда. Это нельзя отменить.").size(12.).color(ui_style::MUTED));
-                    if ui.add(egui::Button::new(RichText::new("Удалить пространство").font(semibold(14.)).color(Color32::WHITE))
-                        .fill(DANGER).corner_radius(5).min_size(vec2(ui.available_width().min(190.),36.))).clicked(){
-                        self.removing=true;
+                    ui.label(
+                        RichText::new(t("spaces.settings.overview.delete.description"))
+                            .size(12.)
+                            .color(ui_style::MUTED),
+                    );
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new(t("spaces.settings.overview.delete.button"))
+                                    .font(semibold(14.))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(DANGER)
+                            .corner_radius(5)
+                            .min_size(vec2(ui.available_width().min(190.), 36.)),
+                        )
+                        .clicked()
+                    {
+                        self.removing = true;
                     }
                 });
             }
@@ -272,7 +307,7 @@ impl Dialog {
             ui.add_enabled_ui(!self.removing && self.target.is_none(), |ui| {
                 self.appearance(ui, textures.each_ref().map(Option::as_ref));
                 ui.label(
-                    RichText::new("Название пространства")
+                    RichText::new(t("spaces.settings.overview.nameLabel"))
                         .size(12.)
                         .color(SECONDARY),
                 );
@@ -294,7 +329,7 @@ impl Dialog {
             Some(Ok(flags)) => Some(flags),
             Some(Err(message)) => {
                 ui.colored_label(DANGER, message);
-                if ui.button("Повторить").clicked() {
+                if ui.button(t("common.actions.retry")).clicked() {
                     self.settings.flags = None;
                 }
                 None
@@ -308,36 +343,42 @@ impl Dialog {
         let enabled = flags.is_some_and(|f| f.directory_enabled);
         if flags.is_some_and(|f| !f.discovery_enabled) {
             let yellow = Color32::from_rgb(250, 204, 21);
-            Frame::NONE.fill(yellow.gamma_multiply(0.10)).stroke(Stroke::new(1.0_f32,yellow.gamma_multiply(0.32))).corner_radius(4)
-                .inner_margin(13).show(ui,|ui|{
+            Frame::NONE
+                .fill(yellow.gamma_multiply(0.10))
+                .stroke(Stroke::new(1.0_f32, yellow.gamma_multiply(0.32)))
+                .corner_radius(4)
+                .inner_margin(13)
+                .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(RichText::new("Обнаружение пространств отключено администратором сервера. Изменение видимости не подействует, пока обнаружение не будет включено снова.").color(yellow).size(13.));
+                    ui.label(
+                        RichText::new(t("spaces.settings.discovery.disabledNotice"))
+                            .color(yellow)
+                            .size(13.),
+                    );
                 });
             ui.add_space(12.);
         }
         section(ui, "ВИДИМОСТЬ");
         ui.label(
-            RichText::new(
-                "Управляйте тем, кто может находить это пространство и присоединяться к нему.",
-            )
-            .size(12.)
-            .color(ui_style::MUTED),
+            RichText::new(t("spaces.settings.discovery.visibility.hint"))
+                .size(12.)
+                .color(ui_style::MUTED),
         );
         card(ui, |ui| {
             for (value, label, help) in [
                 (
                     "private",
-                    "Закрытое",
+                    t("spaces.settings.discovery.visibility.options.private.label"),
                     "Присоединиться могут только те, у кого есть ссылка приглашения",
                 ),
                 (
                     "request",
-                    "По запросу",
+                    t("spaces.settings.discovery.visibility.options.request.label"),
                     "Видно в разделе «Обзор». Можно запросить вступление",
                 ),
                 (
                     "public",
-                    "Открытое",
+                    t("spaces.settings.discovery.visibility.options.public.label"),
                     "Видно в разделе «Обзор». Присоединиться может любой",
                 ),
             ] {
@@ -405,21 +446,36 @@ impl Dialog {
         card(ui, |ui| {
             let allowed = configured && enabled && self.visibility != "private";
             let mut list = self.settings.listed;
-            ui.add_enabled_ui(allowed || list,|ui| {
-                if ui_style::toggle_detail(ui,"Добавить во внешний каталог Backspace",Some("Показывать это пространство во внешнем пространстве на каждом сервере Backspace."),&mut list) {
-                    self.settings.listing_prompt=list;
-                    if !list{self.settings.listed=false;}
+            ui.add_enabled_ui(allowed || list, |ui| {
+                if ui_style::toggle_detail(
+                    ui,
+                    t("spaces.settings.discovery.directory.label"),
+                    Some(t("spaces.settings.discovery.directory.hint")),
+                    &mut list,
+                ) {
+                    self.settings.listing_prompt = list;
+                    if !list {
+                        self.settings.listed = false;
+                    }
                 }
             });
             if flags.is_some() && !allowed {
-                ui.label(RichText::new(if !configured {"Этот сервер не настроен на связь с внешним каталогом, поэтому это пространство некуда добавить."}
-                    else if !enabled {"Администратор сервера отключил добавление в каталог."}
-                    else {"Закрытое пространство нельзя добавить в каталог."}).size(12.).color(SECONDARY));
+                ui.label(
+                    RichText::new(if !configured {
+                        t("spaces.settings.discovery.directory.notConfigured")
+                    } else if !enabled {
+                        "Администратор сервера отключил добавление в каталог."
+                    } else {
+                        "Закрытое пространство нельзя добавить в каталог."
+                    })
+                    .size(12.)
+                    .color(SECONDARY),
+                );
             }
             ui.label(RichText::new("После добавления станут общедоступными название, описание, значок, баннер, число участников пространства и адрес этого сервера. Посетители каталога загружают значок и баннер с этого сервера.").size(12.).color(ui_style::MUTED));
             if self.settings.listing_prompt && allowed {
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("Отмена").clicked() {
+                    if ui.button(t("common.actions.cancel")).clicked() {
                         self.settings.listing_prompt = false
                     }
                     if ui.button("Подтвердить добавление").clicked() {
@@ -454,12 +510,16 @@ impl Dialog {
             section(ui, "НАЗВАНИЕ РОЛИ ВЛАДЕЛЬЦА");
             ui.add(
                 TextEdit::singleline(title)
-                    .hint_text("Владелец")
+                    .hint_text(t("spaces.settings.members.owner"))
                     .desired_width(f32::INFINITY)
                     .char_limit(32),
             );
         }
-        ui.label(RichText::new("Управляйте участниками этого пространства. Нажмите на участника, чтобы изменить его роли.").size(12.).color(ui_style::MUTED));
+        ui.label(
+            RichText::new(t("spaces.settings.members.description"))
+                .size(12.)
+                .color(ui_style::MUTED),
+        );
         ui.add_space(9.);
         section(ui, &format!("УЧАСТНИКИ ({})", details.members.len()));
         Frame::NONE
@@ -474,9 +534,12 @@ impl Dialog {
                         let owner = member.user_id == details.owner_id;
                         let role = member.top_role();
                         let role_name = if owner {
-                            details.owner_title.as_deref().unwrap_or("Владелец")
+                            details
+                                .owner_title
+                                .as_deref()
+                                .unwrap_or(t("spaces.settings.members.owner"))
                         } else {
-                            role.map_or("Нет ролей", |r| r.name.as_str())
+                            role.map_or(t("spaces.settings.members.noRoles"), |r| r.name.as_str())
                         };
                         let color = if owner || role.is_some() {
                             member.chat_color(owner)
@@ -625,14 +688,18 @@ fn navigation(ui: &mut Ui, app: &App, form: &mut Dialog, space: &Space, intent: 
         ui_style::rule(ui);
         ui.add_space(8.);
         heading(ui, "УПРАВЛЕНИЕ");
-        if nav_button(ui, "Участники", form.settings.page == Page::Members) {
+        if nav_button(
+            ui,
+            t("common.labels.members"),
+            form.settings.page == Page::Members,
+        ) {
             form.cancel_owner_action();
             form.settings.page = Page::Members;
         }
-        if roles && nav_button(ui, "Роли", false) {
+        if roles && nav_button(ui, t("spaces.settings.nav.tabs.roles"), false) {
             *intent = Intent::Roles;
         }
-        if bans && nav_button(ui, "Блокировки", false) {
+        if bans && nav_button(ui, t("spaces.settings.nav.tabs.bans"), false) {
             *intent = Intent::Open(Action::Bans);
         }
     });
@@ -695,11 +762,13 @@ fn panel(
                                 }
                             }
                             if crate::space_permissions::available(app)
-                                && ui.button("Роли").clicked()
+                                && ui.button(t("spaces.settings.nav.tabs.roles")).clicked()
                             {
                                 *intent = Intent::Roles;
                             }
-                            if can_ban(app, form) && ui.button("Блокировки").clicked() {
+                            if can_ban(app, form)
+                                && ui.button(t("spaces.settings.nav.tabs.bans")).clicked()
+                            {
                                 *intent = Intent::Open(Action::Bans);
                             }
                         });
@@ -760,7 +829,7 @@ fn panel(
                             ui.horizontal_wrapped(|ui| {
                                 if ui_style::primary(
                                     ui,
-                                    "Сохранить изменения",
+                                    t("admin.invites.editModal.submit"),
                                     form.valid() && !form.settings.listing_prompt,
                                 )
                                 .clicked()
@@ -780,9 +849,14 @@ fn panel(
             corner
                 .painter()
                 .circle_filled(rect.center(), 16., Color32::from_rgb(28, 28, 37));
-            close =
-                ui_style::icon_button(&mut corner, Icon::Close, "Закрыть", [32., 32.], !form.busy)
-                    .clicked();
+            close = ui_style::icon_button(
+                &mut corner,
+                Icon::Close,
+                t("common.actions.close"),
+                [32., 32.],
+                !form.busy,
+            )
+            .clicked();
         });
     close || dialog.should_close()
 }

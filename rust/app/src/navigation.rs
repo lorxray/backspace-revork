@@ -2,12 +2,21 @@
 use crate::{App, ChatKind, social::Tab};
 use eframe::egui::{Context, Key, Modifiers, PointerButton};
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Home {
+    #[default]
+    Friends,
+    Explore,
+    Project,
+}
+
 #[derive(Clone, PartialEq, Eq)]
 enum Destination {
     Channel { space: String, channel: String },
     Direct(String),
     Friends(Tab),
     Explore,
+    Project,
 }
 
 #[derive(Default)]
@@ -43,8 +52,10 @@ impl App {
         if self.session.is_none() || self.viewing_voice {
             return None;
         }
-        if self.explore.open {
-            return Some(Destination::Explore);
+        match self.home {
+            Home::Explore => return Some(Destination::Explore),
+            Home::Project => return Some(Destination::Project),
+            Home::Friends => {}
         }
         match self.chat_kind {
             ChatKind::Direct => Some(self.selected_channel.clone().map_or_else(
@@ -59,44 +70,63 @@ impl App {
         }
     }
 
-    fn navigate(&mut self, delta: isize) {
+    fn history_target(&self, delta: isize) -> Option<(usize, &Destination)> {
+        if self.session.is_none()
+            || self.loading_channels
+            || self.settings_page.is_some()
+            || !matches!(delta, -1 | 1)
+        {
+            return None;
+        }
         let mut position = self.navigation.index;
-        while let Some(index) = position.checked_add_signed(delta) {
-            let Some(dest) = self.navigation.entries.get(index).cloned() else {
-                break;
-            };
-            position = index;
-            match dest {
-                Destination::Explore => self.show_explore(),
-                Destination::Friends(tab) => {
-                    self.show_friends();
-                    self.direct.social.tab = tab;
-                }
-                Destination::Direct(id) => {
-                    if !self.direct.channels.iter().any(|d| d.id == id) {
-                        continue;
-                    }
-                    self.show_direct();
-                    self.select_direct(id);
-                }
+        loop {
+            position = position.checked_add_signed(delta)?;
+            let dest = self.navigation.entries.get(position)?;
+            let valid = match dest {
+                Destination::Direct(id) => self.direct.channels.iter().any(|d| d.id == *id),
                 Destination::Channel { space, channel } => {
-                    if !self.spaces.iter().any(|s| s.id == space) {
-                        continue;
-                    }
-                    if self.selected_space.as_ref() == Some(&space) {
-                        if !self.channels.iter().any(|c| c.id == channel) {
-                            continue;
-                        }
-                        self.select_channel(channel);
-                    } else {
-                        self.select_space(space.clone());
-                        self.navigation.requested = Some((space, channel));
-                    }
+                    self.spaces.iter().any(|s| s.id == *space)
+                        && (self.selected_space.as_ref() != Some(space)
+                            || self.channels.iter().any(|c| c.id == *channel))
+                }
+                _ => true,
+            };
+            if valid {
+                return Some((position, dest));
+            }
+        }
+    }
+
+    pub(crate) fn can_navigate(&self, delta: isize) -> bool {
+        self.history_target(delta).is_some()
+    }
+
+    pub(crate) fn navigate(&mut self, delta: isize) {
+        let Some((index, dest)) = self.history_target(delta) else {
+            return;
+        };
+        match dest.clone() {
+            Destination::Explore => self.show_explore(),
+            Destination::Project => self.show_project(),
+            Destination::Friends(tab) => {
+                self.show_friends();
+                self.direct.social.tab = tab;
+            }
+            Destination::Direct(id) => {
+                self.show_direct();
+                self.select_direct(id);
+            }
+            Destination::Channel { space, channel } => {
+                if self.selected_space.as_ref() == Some(&space) {
+                    self.show_text_view();
+                    self.select_channel(channel);
+                } else {
+                    self.select_space(space.clone());
+                    self.navigation.requested = Some((space, channel));
                 }
             }
-            self.navigation.index = index;
-            break;
         }
+        self.navigation.index = index;
     }
 
     pub(crate) fn navigation_shortcuts(&mut self, ctx: &Context) {
@@ -111,11 +141,20 @@ impl App {
         {
             return;
         }
-        let delta=ctx.input_mut(|input|{
-            for (key,button,direction) in [(Key::ArrowLeft,PointerButton::Extra1,-1),(Key::ArrowRight,PointerButton::Extra2,1)]{
-                if input.pointer.button_pressed(button) || (input.modifiers==Modifiers::ALT &&
-                    input.events.iter().any(|ev|matches!(ev,eframe::egui::Event::Key{key:k,repeat:false,pressed:true,..} if *k==key))
-                    && input.consume_key(Modifiers::ALT,key)){
+        let delta = ctx.input_mut(|input| {
+            for (key, button, direction) in [
+                (Key::ArrowLeft, PointerButton::Extra1, -1),
+                (Key::ArrowRight, PointerButton::Extra2, 1),
+            ] {
+                if input.pointer.button_pressed(button)
+                    || (input.modifiers == Modifiers::ALT
+                        && input.events.iter().any(|ev| {
+                            matches!(ev, eframe::egui::Event::Key {
+                            key: k, repeat: false, pressed: true, ..
+                        } if *k == key)
+                        })
+                        && input.consume_key(Modifiers::ALT, key))
+                {
                     return Some(direction);
                 }
             }

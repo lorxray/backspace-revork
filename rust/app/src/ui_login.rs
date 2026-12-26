@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::f32::consts::PI;
 
 use eframe::egui::{
@@ -101,9 +102,9 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
     ui.vertical_centered(|ui| {
         ui.label(
             RichText::new(if app.registering {
-                "Создать аккаунт"
+                t("auth.register.title")
             } else {
-                "С возвращением!"
+                t("auth.login.title")
             })
             .font(semibold(24.0))
             .color(INK),
@@ -111,9 +112,9 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
         ui.add_space(4.0);
         ui.label(
             RichText::new(if app.registering {
-                "Укажите данные для регистрации на сервере"
+                t("native.registerHint")
             } else {
-                "Мы так рады видеть вас снова!"
+                t("auth.login.subtitle")
             })
             .size(16.0)
             .color(TERTIARY),
@@ -140,7 +141,7 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
     let server_empty = app.server.trim().is_empty();
     let server = field(
         ui,
-        "Адрес сервера",
+        t("native.server"),
         "https://backspace.example.org",
         &mut app.server,
         enabled,
@@ -148,23 +149,30 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
     );
     let username = field(
         ui,
-        "Имя пользователя",
+        t("common.labels.username"),
         "",
         &mut app.username,
         enabled,
         false,
     );
-    let password = field(ui, "Пароль", "", &mut app.password, enabled, true);
+    let password = field(
+        ui,
+        t("common.labels.password"),
+        "",
+        &mut app.password,
+        enabled,
+        true,
+    );
     if app.registering {
         ui.label(
-            RichText::new("Приглашение, если его требует сервер")
+            RichText::new(t("native.invite"))
                 .size(12.0)
                 .color(SECONDARY),
         );
         ui.add_enabled(
             enabled,
             TextEdit::singleline(&mut app.registration_invite)
-                .hint_text("Код или ссылка")
+                .hint_text(t("auth.register.invite.placeholder"))
                 .desired_width(f32::INFINITY),
         );
         ui.add_space(12.0);
@@ -193,14 +201,14 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
                     Button::new(
                         RichText::new(if app.logging_in {
                             if app.registering {
-                                "Регистрация…"
+                                t("auth.register.submitting")
                             } else {
-                                "Вход…"
+                                t("auth.login.submitting")
                             }
                         } else if app.registering {
-                            "Зарегистрироваться"
+                            t("native.register")
                         } else {
-                            "Войти"
+                            t("common.actions.logIn")
                         })
                         .font(semibold(16.0))
                         .color(Color32::WHITE),
@@ -243,9 +251,9 @@ fn login_card(ui: &mut Ui, app: &mut App, first_frame: bool) {
             enabled,
             Button::new(
                 RichText::new(if app.registering {
-                    "Уже есть аккаунт? Войти"
+                    t("native.signInPrompt")
                 } else {
-                    "Создать аккаунт"
+                    t("auth.register.title")
                 })
                 .color(ACCENT),
             )

@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{
     self, Align2, Button, Color32, Context, Event, FontData, FontDefinitions, FontFamily, FontId,
     Frame, Key, Margin, Rect, RichText, Sense, Stroke, TextStyle, Ui, pos2, vec2,
@@ -60,6 +61,16 @@ pub(crate) fn configure(ctx: &Context) {
             .insert(FALLBACK.to_owned(), FontData::from_owned(font).into());
         proportional.insert(0, FALLBACK.to_owned());
     }
+    if let Some(directory) = std::env::var_os("WINDIR").map(std::path::PathBuf::from)
+        && let Some(data) = ["msyh.ttc", "simsun.ttc"]
+            .iter()
+            .find_map(|file| std::fs::read(directory.join("Fonts").join(file)).ok())
+    {
+        fonts
+            .font_data
+            .insert("CJK".into(), FontData::from_owned(data).into());
+        proportional.push("CJK".into());
+    }
     let mut bold = proportional.clone();
     bold.insert(0, INTER_SEMIBOLD.to_owned());
     proportional.insert(0, INTER.to_owned());
@@ -104,26 +115,38 @@ pub(crate) fn configure(ctx: &Context) {
 }
 
 pub(crate) fn render(ctx: &Context, app: &mut App) {
+    if !app.stream_viewer.fullscreen {
+        crate::ui_chrome::title_bar(ctx, app);
+    }
     if app.session.is_none() {
         ui_login::render(ctx, app);
         return;
     }
     crate::federation::show(ctx, app);
-    if app.stream_viewer.fullscreen && app.watched_video.is_some() {
+    if app.stream_viewer.fullscreen {
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Escape)) {
             app.set_stream_fullscreen(false);
-        } else {
+        } else if app.watched_video.is_some() {
             egui::CentralPanel::default()
                 .frame(Frame::NONE.fill(VOICE))
-                .show(ctx, |ui| {
-                    ui_stream::full(ui, app);
-                });
+                .show(ctx, |ui| ui_stream::full(ui, app));
             return;
+        } else if app.viewing_voice && app.voice_channel.is_some() {
+            egui::TopBottomPanel::bottom("fullscreen-call-controls")
+                .show_separator_line(false)
+                .frame(Frame::NONE.fill(VOICE))
+                .show(ctx, |ui| ui_voice::controls(ui, app));
+            egui::CentralPanel::default()
+                .frame(Frame::NONE.fill(VOICE))
+                .show(ctx, |ui| ui_voice::participants(ui, app));
+            crate::ui_share::render(ctx, app);
+            incoming_call(ctx, app);
+            return;
+        } else {
+            app.set_stream_fullscreen(false);
         }
     }
     let width = ctx.content_rect().width();
-    let nav_min = (width * 0.33).clamp(156.0, 248.0);
-    let nav_max = (width * 0.43).clamp(nav_min, 380.0);
     let header_inset = if width < 820.0 || app.preferences.compact {
         12
     } else {
@@ -138,7 +161,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                     if crate::ui_style::icon_button(
                         ui,
                         crate::ui_style::Icon::Menu,
-                        "Меню",
+                        t("native.menu"),
                         [32.0, 30.0],
                         true,
                     )
@@ -154,7 +177,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 app.channel_selection,
                 app.space_selection,
                 app.settings_page,
-                app.explore.open,
+                app.home,
                 app.space_action.is_some(),
                 app.viewing_voice,
             );
@@ -172,7 +195,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                         app.channel_selection,
                         app.space_selection,
                         app.settings_page,
-                        app.explore.open,
+                        app.home,
                         app.space_action.is_some(),
                         app.viewing_voice,
                     )
@@ -181,13 +204,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             }
         }
     } else {
-        egui::SidePanel::left("backspace-navigation")
-            .resizable(true)
-            .show_separator_line(false)
-            .default_width(ui_navigation::DEFAULT_WIDTH.min(nav_max))
-            .width_range(nav_min..=nav_max)
-            .frame(Frame::NONE.fill(BASE))
-            .show(ctx, |ui| ui_navigation::render(ui, app));
+        crate::ui_chrome::sidebar(ctx, app, width);
     }
 
     let voice_page = app.viewing_voice && app.voice_channel.is_some();
@@ -202,7 +219,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
             .show(ctx, |ui| voice_chat(ui, app));
     } else if app.preferences.members
         && !app.voice_chat_visible()
-        && can_show_members(ctx)
+        && can_show_members(ctx, app)
         && (app.chat_kind == ChatKind::Direct || app.selected_space.is_some())
     {
         egui::SidePanel::right("backspace-members")
@@ -238,7 +255,9 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 .x_range();
             if voice_page {
                 ui_voice::header(ui, app);
-            } else if app.explore.open {
+            } else if app.home == crate::navigation::Home::Project {
+                crate::project::header(ui, app);
+            } else if app.home == crate::navigation::Home::Explore {
                 crate::explore::header(ui, app);
             } else if friends_page {
                 crate::ui_friends::header(ui, app);
@@ -251,6 +270,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
 
     if voice_page {
         egui::TopBottomPanel::bottom("backspace-voice-controls")
+            .show_separator_line(false)
             .frame(Frame::NONE.fill(VOICE))
             .show(ctx, |ui| ui_voice::controls(ui, app));
     } else if app.selected_channel.is_some() {
@@ -273,7 +293,9 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
                 ui_stream::full(ui, app);
             } else if voice_page {
                 ui_voice::participants(ui, app);
-            } else if app.explore.open {
+            } else if app.home == crate::navigation::Home::Project {
+                crate::project::body(ui, app);
+            } else if app.home == crate::navigation::Home::Explore {
                 crate::explore::body(ui, app);
             } else if friends_page {
                 crate::ui_friends::body(ui, app);
@@ -286,6 +308,8 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
     }
 
     crate::ui_share::render(ctx, app);
+    ui_navigation::direct_search(ctx, app);
+    crate::ui_friends::confirm_removal(ctx, app);
     crate::group_dm::render(ctx, app);
     incoming_call(ctx, app);
 }
@@ -293,9 +317,13 @@ pub(crate) fn render(ctx: &Context, app: &mut App) {
 fn voice_chat(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
         ui.add_space(12.0);
-        ui.label(RichText::new("Чат звонка").font(semibold(14.0)));
+        ui.label(RichText::new(t("voice.chatPanel.title")).font(semibold(14.0)));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("×").on_hover_text("Скрыть чат звонка").clicked() {
+            if ui
+                .button("×")
+                .on_hover_text(t("voice.chatPanel.close"))
+                .clicked()
+            {
                 app.voice_chat_open = false;
             }
         });
@@ -323,7 +351,7 @@ fn incoming_call(ctx: &Context, app: &mut App) {
         .and_then(|channel| channel.members.iter().find(|user| &user.id == caller_id));
     let dialog = egui::Modal::new(egui::Id::new("incoming-direct-call")).show(ctx, |ui| {
         ui.set_max_width(360.0);
-        ui.heading("Входящий звонок");
+        ui.heading(t("voice.incomingCall.notificationTitle"));
         ui.horizontal(|ui| {
             if let Some(caller) = caller {
                 user_avatar(ui, app, caller, 40.0);
@@ -333,12 +361,13 @@ fn incoming_call(ctx: &Context, app: &mut App) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let decline = ui
-                .button(RichText::new("Отклонить").color(DANGER))
+                .button(RichText::new(t("common.actions.decline")).color(DANGER))
                 .clicked();
             let accept = ui
                 .add_enabled(
                     app.socket_ready,
-                    Button::new(RichText::new("Ответить").color(Color32::WHITE)).fill(ACCENT),
+                    Button::new(RichText::new(t("native.answer")).color(Color32::WHITE))
+                        .fill(ACCENT),
                 )
                 .clicked();
             (decline, accept)
@@ -352,8 +381,10 @@ fn incoming_call(ctx: &Context, app: &mut App) {
     }
 }
 
-pub(crate) fn can_show_members(ctx: &Context) -> bool {
-    ctx.input(|input| input.content_rect().width() >= 940.0)
+pub(crate) fn can_show_members(ctx: &Context, app: &App) -> bool {
+    let width = ctx.content_rect().width();
+    let sidebar = f32::from(app.preferences.sidebar_width);
+    width >= 940.0 && width - sidebar - ui_roster::WIDTH >= 340.0
 }
 
 #[cfg(test)]

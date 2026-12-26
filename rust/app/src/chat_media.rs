@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::{path::PathBuf, sync::OnceLock};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -309,15 +310,15 @@ pub(crate) fn render(ctx: &Context, app: &mut App, frame: &eframe::Frame) {
             let mut action = None;
             ui.horizontal(|ui| {
                 let heading = match picker.purpose {
-                    Purpose::Composer(_) => "Эмодзи и стикеры",
-                    Purpose::Reaction(_) => "Добавить реакцию",
+                    Purpose::Composer(_) => t("native.emotes"),
+                    Purpose::Reaction(_) => t("common.actions.addReaction"),
                 };
                 ui.label(RichText::new(heading).font(semibold(18.0)));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui_style::icon_button(
                         ui,
                         Icon::Close,
-                        "Закрыть",
+                        t("common.actions.close"),
                         [26.0, 26.0],
                         !app.chat_media.mutating,
                     )
@@ -328,7 +329,7 @@ pub(crate) fn render(ctx: &Context, app: &mut App, frame: &eframe::Frame) {
                 });
             });
             ui.horizontal(|ui| {
-                if ui_style::tab(ui, "Эмодзи", !picker.stickers).clicked()
+                if ui_style::tab(ui, t("chat.composer.emoji"), !picker.stickers).clicked()
                     && !app.chat_media.mutating
                 {
                     picker.stickers = false;
@@ -459,7 +460,7 @@ fn show_stickers(ui: &mut Ui, app: &App, picker: &mut Picker, height: f32) -> Op
         ui.label(RichText::new(error).color(DANGER));
         if picker.editor.is_none()
             && ui
-                .add_enabled(!busy, egui::Button::new("Обновить"))
+                .add_enabled(!busy, egui::Button::new(t("common.actions.refresh")))
                 .clicked()
         {
             return Some(Action::RefreshStickers);
@@ -498,14 +499,14 @@ fn show_sticker_editor(ui: &mut Ui, edit: &mut StickerEdit, busy: bool) -> Optio
             if let Some(file) = path.file_name() {
                 ui.add(egui::Label::new(file.to_string_lossy()).truncate());
             }
-            (name, "Загрузить")
+            (name, t("spaces.create.icon.upload"))
         }
         StickerEdit::Rename { name, .. } => (name, "Сохранить имя"),
     };
     ui.add_enabled(
         !busy,
         TextEdit::singleline(name)
-            .hint_text("Название стикера")
+            .hint_text(t("chat.stickers.name"))
             .char_limit(MAX_STICKER_NAME)
             .desired_width(f32::INFINITY),
     );
@@ -514,7 +515,7 @@ fn show_sticker_editor(ui: &mut Ui, edit: &mut StickerEdit, busy: bool) -> Optio
         if ui_style::primary(ui, submit, !busy && valid).clicked() {
             return Some(Action::Save(edit.clone()));
         }
-        ui.add_enabled(!busy, egui::Button::new("Отмена"))
+        ui.add_enabled(!busy, egui::Button::new(t("common.actions.cancel")))
             .clicked()
             .then_some(Action::CancelEdit)
     })
@@ -544,7 +545,7 @@ fn sticker_grid(ui: &mut Ui, app: &App, height: f32, busy: bool, search: &str) -
         let label = if search.is_empty() {
             "В коллекции пока нет стикеров"
         } else {
-            "Стикеры не найдены"
+            t("chat.stickers.noResults")
         };
         ui.label(RichText::new(label).color(SECONDARY));
     }
@@ -583,7 +584,7 @@ fn sticker_grid(ui: &mut Ui, app: &App, height: f32, busy: bool, search: &str) -
                         }
                         if !busy {
                             response.context_menu(|ui| {
-                                if ui.button("Переименовать").clicked() {
+                                if ui.button(t("chat.stickers.rename")).clicked() {
                                     choice = Some(Action::Edit(StickerEdit::Rename {
                                         id: sticker.id.clone(),
                                         name: sticker.name.clone(),
@@ -620,7 +621,9 @@ pub(crate) fn show_message_sticker(ui: &mut Ui, app: &App, content: &str) -> boo
     if ui.is_rect_visible(rect) {
         ui_gifs::paint(ui, app, Some(&url), rect, false, true);
     }
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Стикер"));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, t("chat.stickers.sticker"))
+    });
     if response.on_hover_text("Открыть стикер").clicked() {
         ui.ctx().open_url(egui::OpenUrl::new_tab(url.to_string()));
     }

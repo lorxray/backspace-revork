@@ -1,5 +1,10 @@
 # Backspace Native
 
+The `rust` branch contains this standalone Windows client. The ordinary
+Windows app lives on `main`. Both versions use the same Backspace server.
+The native client renders its interface with egui and uses the existing
+desktop art, fonts and translation files from this checkout.
+
 Build the Windows x64 executable from this crate directory with Rust 1.97 or
 newer, MSVC and the Windows SDK. Cargo reads the MSVC static-runtime settings
 here and the LiveKit build downloads the corresponding libwebrtc archive.
@@ -43,11 +48,17 @@ metadata. Download and installation are confirmed separately in
 and its accompanying documentation.
 
 The desktop layout follows Backspace's WebView client. Use the left rail to
-switch spaces or open direct messages. The channel sidebar shows categories
-and the header button toggles the member roster. Click a member for their
+switch spaces or open direct messages. Use the title bar arrows to go back
+and forward. Drag the right edge of the channel list to resize it, double-click
+to restore its width, or use the arrow keys while the divider has focus.
+Click a category to collapse it. Unread markers remain visible on collapsed
+categories. The header button toggles the member roster. Click a member for their
 profile or to start a direct chat. The native app bundles the same Inter
 typeface used by the Russian web UI.
-Under **Оформление**, choose a zoom level from 50% to 250%, compact spacing,
+Under **Оформление**, select Russian, English, German, Brazilian Portuguese
+or Simplified Chinese. The build embeds labels from `packages/web/src/locales`
+and `assets/native.json`. Some advanced dialogs and device errors still use
+Russian. Choose a zoom level from 50% to 250%, compact spacing,
 member visibility, or GIF playback. Ctrl+Plus, Ctrl+Minus, and Ctrl+0 adjust
 zoom. The channel list uses a green ring around the avatar when a participant
 in the active voice room speaks.
@@ -88,7 +99,10 @@ the microphone activation threshold. Echo cancellation uses a local playback
 reference for Backspace's process. The microphone can continue operating if
 Windows cannot provide that reference.
 
-In a voice channel, select **Демонстрация экрана**. Choose a monitor or window,
+Use the call controls to switch to full screen or open the side chat.
+Escape exits full screen. The quick share button opens the Windows source
+picker and starts the chosen video without system audio. In the regular
+screen sharing dialog, choose a monitor or window,
 preview it, and use **Настройки трансляции** to select resolution, frame rate,
 codec and bitrate before starting. System audio is available with monitor capture.
 It uses Windows application loopback capture and excludes Backspace's own playback.
@@ -110,17 +124,23 @@ connected servers, or return to a recent conversation. Direct chat uses the same
 composer and history navigation as text channels. Use the phone button in
 the chat header for an audio call. The video call button opens the camera
 chooser once the call connects. Alt+Left/Right and the mouse back/forward
-buttons revisit channels, conversations, friends and discovery.
+buttons revisit channels, conversations, friends, discovery and the
+**Backspace** page. The latter shows release notes and links for the
+primary server. Version badges are stored per server and signed-in account.
 Use **Настройки → Подключения** to connect a peer using a
 federated identity or its own account. Peer spaces are available from the
 same rail. The home server relays federated direct messages and calls.
-The **+** button in the direct-message list creates a group from friends.
+The **+** button in the direct-message list opens contacts, user search
+and group creation. The add-friend tab lists suggested accounts and mutual
+friends or spaces across connected servers. You can also enter `name@host`.
 Right-click a conversation or message to see its available actions.
 The composer supports files and clipboard images, with upload progress and
 retry. The header transfer button lists staged files across conversations.
 Click a reply preview to see the original message in context.
 Use **Поиск** or Ctrl+F to search server history and view surrounding
-messages. The rail shows unread counts, the channel list marks unread rows and the right-click
+messages. Results refresh after a 300 ms pause or immediately on Enter.
+Channel and direct chat searches accept an author, file, image
+or link filter and dates in YYYY-MM-DD format. The rail shows unread counts, the channel list marks unread rows and the right-click
 menu offers notification sound settings for spaces and channels.
 Type `@` to look up mentions and use the stickers tab to upload or manage the
 personal collection. Messages support Markdown and link preview cards.
@@ -132,7 +152,18 @@ recent GIF, or paste an HTTPS link in **Задать вайб**. Use the pencil 
 button on the card to change or remove it. The image uses the same channel
 topic format as the WebView client.
 
-Run the server integration test after installing the repository dependencies.
+Run local checks in `rust/app`. The last command needs an interactive Windows
+desktop. It renders 16 views at 1200×800 using synthetic account data and
+writes PNG files under `target/ui-preview`. Tests use an isolated profile.
+
+```powershell
+cargo fmt --check
+cargo clippy --locked --all-targets --no-deps -- -D warnings
+cargo test --locked
+cargo test --locked render_desktop_screens -- --ignored
+```
+
+From the repository root, run the server integration test after installing the repository dependencies.
 It starts a loopback Backspace instance with a temporary database and tests
 login, channel chat, direct messages, history pagination and reconnect.
 It also checks profile uploads, privacy changes, local password rotation,

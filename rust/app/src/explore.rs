@@ -1,5 +1,6 @@
 //! Browse the connected servers. External listings come only from the home
 //! server's directory proxy. A listing is never an authenticated destination.
+use crate::i18n::t;
 use crate::{
     App, Update as AppUpdate,
     api::{Api, ApiError, Session, Space, read_json},
@@ -47,7 +48,6 @@ struct Requests {
 
 #[derive(Default)]
 pub(crate) struct State {
-    pub(crate) open: bool,
     query: String,
     search_at: Option<Instant>,
     origins: Vec<Url>,
@@ -152,7 +152,7 @@ impl State {
 impl App {
     pub(crate) fn show_explore(&mut self) {
         self.show_friends();
-        self.explore.open = true;
+        self.home = crate::navigation::Home::Explore;
         self.search_spaces();
     }
 
@@ -283,7 +283,7 @@ impl App {
                         if !self.spaces.iter().any(|item| item.id == key) {
                             self.spaces.push(space);
                         }
-                        if self.explore.open {
+                        if self.home == crate::navigation::Home::Explore {
                             self.select_space(key);
                         }
                     }
@@ -305,9 +305,9 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         |ui| {
             let (r, _) = ui.allocate_exact_size(egui::vec2(24.0, 24.0), egui::Sense::hover());
             ui_style::paint_icon(ui, r.center(), ui_style::Icon::Compass, ui_style::MUTED);
-            ui.label(RichText::new("Обзор").font(semibold(16.0)));
+            ui.label(RichText::new(t("spaces.explore.title")).font(semibold(16.0)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::ui::can_show_members(ui.ctx())
+                if crate::ui::can_show_members(ui.ctx(), app)
                     && crate::ui_chat::members_button(ui, app.preferences.members)
                 {
                     app.preferences.members = !app.preferences.members;
@@ -347,7 +347,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                         .desired_width(f32::INFINITY)
                         .margin(10)
                         .char_limit(100)
-                        .hint_text("Поиск пространств…"),
+                        .hint_text(t("spaces.explore.searchPlaceholder")),
                 );
                 if response.changed() {
                     app.explore.search_at = Some(now + Duration::from_millis(300));
@@ -368,7 +368,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                     if ui.small_button("Подключить сервер").clicked() {
                         app.federation.open = true;
                     }
-                    if ui.small_button("Обновить").clicked() {
+                    if ui.small_button(t("common.actions.refresh")).clicked() {
                         refresh = true;
                     }
                 });
@@ -391,7 +391,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                                 RichText::new(if external {
                                     "Внешний каталог"
                                 } else {
-                                    "Пространства"
+                                    t("mobile.nav.spaces")
                                 })
                                 .font(semibold(18.0)),
                             );
@@ -457,7 +457,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                                         connect = Some(origin.to_string());
                                     }
                                 } else if joined {
-                                    if ui.button("Открыть").clicked() {
+                                    if ui.button(t("admin.updates.badge.toastAction")).clicked() {
                                         open = Some(id.clone());
                                     }
                                 } else if app.explore.pending.contains(&id) {
@@ -480,8 +480,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                                                 Some(note.clone()),
                                             ));
                                         }
-                                    } else if ui.button("Запросить вступление").clicked()
-                                    {
+                                    } else if ui.button(t("chat.invite.askToJoin")).clicked() {
                                         request_note = Some((id.clone(), String::new()));
                                     }
                                 } else if item.visibility == "public"
@@ -496,7 +495,7 @@ pub(crate) fn body(ui: &mut Ui, app: &mut App) {
                 if app.explore.more
                     && app.explore.loading == 0
                     && app.explore.search_at.is_none()
-                    && ui.button("Показать ещё").clicked()
+                    && ui.button(t("spaces.explore.outer.showMore")).clicked()
                 {
                     more = true;
                 }

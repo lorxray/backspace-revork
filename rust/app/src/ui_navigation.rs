@@ -12,6 +12,8 @@ use crate::{
     App, ChatKind, SharePhase,
     api::{Channel, Space, User},
     dm_call,
+    i18n::t,
+    navigation::Home,
     ui::{
         ACCENT, BORDER, DANGER, ELEVATED, ONLINE, SECONDARY, SIDEBAR, TEXT, display_name,
         plain_enter, semibold, user_avatar,
@@ -104,7 +106,7 @@ fn rail(ui: &mut Ui, app: &mut App, width: f32) {
             ui.set_min_width(width);
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(12.0);
-            let direct = app.chat_kind == ChatKind::Direct && !app.explore.open;
+            let direct = app.chat_kind == ChatKind::Direct && app.home != Home::Explore;
             let mut badges = std::collections::HashMap::<&str, u32>::new();
             for (id, count) in &app.unread_counts {
                 let key = app.voice_roster.space_for_channel(id).unwrap_or_default();
@@ -119,7 +121,7 @@ fn rail(ui: &mut Ui, app: &mut App, width: f32) {
                 .collect::<Vec<_>>();
             if rail_item(
                 ui,
-                "Личные сообщения",
+                t("spaces.sidebar.directMessages"),
                 direct,
                 direct_count,
                 false,
@@ -156,15 +158,15 @@ fn rail(ui: &mut Ui, app: &mut App, width: f32) {
                 Color32::from_white_alpha(15),
             );
             for (label, icon) in [
-                ("Создать пространство", Icon::Add),
-                ("Присоединиться к пространству", Icon::Join),
-                ("Обзор пространств", Icon::Compass),
+                (t("spaces.create.title"), Icon::Add),
+                (t("spaces.sidebar.joinSpace"), Icon::Join),
+                (t("spaces.sidebar.exploreSpaces"), Icon::Compass),
             ] {
                 let (r, response) = ui.allocate_exact_size(vec2(40.0, 40.0), Sense::click());
                 response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
                 let lit = response.hovered()
                     || response.has_focus()
-                    || (app.explore.open && matches!(icon, Icon::Compass));
+                    || (app.home == Home::Explore && matches!(icon, Icon::Compass));
                 ui.painter().rect_filled(
                     r,
                     if lit { 13 } else { 20 },
@@ -314,7 +316,7 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
         if let Some(space) = app.selected_space.clone() {
             let mut change = None;
             response
-                .on_hover_text("Уведомления пространства — правый клик")
+                .on_hover_text(t("native.notifySpace"))
                 .context_menu(|ui| {
                     change = crate::notifications::menu(
                         ui,
@@ -347,9 +349,9 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
                     if app.chat_kind == ChatKind::Direct {
                         direct_sidebar(ui, app);
                     } else if app.loading_channels {
-                        ui.spinner().on_hover_text("Загрузка каналов");
+                        ui.spinner().on_hover_text(t("spaces.channels.loading"));
                     } else if app.selected_space.is_none() {
-                        ui.label(RichText::new("Нет пространств").color(SECONDARY));
+                        ui.label(RichText::new(t("native.noSpaces")).color(SECONDARY));
                     } else {
                         space_channels(ui, app);
                     }
@@ -359,6 +361,7 @@ fn channel_list(ui: &mut Ui, app: &mut App) {
 
 fn space_channels(ui: &mut Ui, app: &mut App) {
     let mut action = None;
+    let mut save_categories = false;
     let mut remaining: Vec<_> = app.channels.iter().collect();
     if let Some(details) = &app.space_details {
         let mut categories: Vec<_> = details.categories.iter().collect();
@@ -374,21 +377,37 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
             if channels.is_empty() && !manage_permissions && !manage {
                 continue;
             }
-            let id = ui.make_persistent_id(("category", category.id.as_str()));
-            let mut open = ui.data(|data| data.get_temp::<bool>(id)).unwrap_or(true);
+            let key = format!(
+                "{}\n{}\n{}",
+                app.session.as_ref().map_or("", |s| s.origin.as_str()),
+                details.id,
+                category.id
+            );
+            let mut open = !app.preferences.collapsed_categories.contains(&key);
             let response = category_header(ui, &category.name, open);
+            if !open && channels.iter().any(|c| app.unread_count(&c.id) > 0) {
+                ui.painter().circle_filled(
+                    response.rect.right_center() - vec2(8.0, 0.0),
+                    3.0,
+                    DANGER,
+                );
+            }
             if response.clicked() {
                 open = !open;
-                ui.data_mut(|data| data.insert_temp(id, open));
+                if open {
+                    app.preferences.collapsed_categories.remove(&key);
+                } else {
+                    app.preferences.collapsed_categories.insert(key);
+                }
+                save_categories = true;
             }
             if manage_permissions || manage {
                 response.context_menu(|ui| {
-                    if manage && ui.button("Изменить категорию…").clicked() {
+                    if manage && ui.button(t("spaces.channels.categorySettings")).clicked() {
                         action = Some(ChannelAction::EditCategory(category.id.clone()));
                         ui.close();
                     }
-                    if manage_permissions && ui.button("Права категории…").clicked()
-                    {
+                    if manage_permissions && ui.button(t("native.categoryAccess")).clicked() {
                         action = Some(ChannelAction::Permissions(
                             crate::space_permissions::Entity::category(category),
                         ));
@@ -406,6 +425,9 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
     }
     for channel in remaining {
         action = channel_row(ui, app, channel).or(action);
+    }
+    if save_categories {
+        app.save_preferences();
     }
     match action {
         Some(ChannelAction::Vibe(channel, action)) => {
@@ -429,7 +451,7 @@ fn space_channels(ui: &mut Ui, app: &mut App) {
         Some(ChannelAction::EditChannel(id)) => crate::space_actions::edit_channel(app, id),
         Some(ChannelAction::Permissions(entity)) => app.open_overrides(entity),
         None if app.channels.is_empty() => {
-            ui.label(RichText::new("Нет доступных каналов").color(SECONDARY));
+            ui.label(RichText::new(t("native.noChannels")).color(SECONDARY));
         }
         None => {}
     }
@@ -636,8 +658,9 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
         .widget_info(|| WidgetInfo::selected(WidgetType::Button, enabled, active, &channel.name));
     let response = if unread > 0 {
         response.on_hover_text(format!(
-            "{} · Непрочитанные сообщения: {unread}",
-            channel.name
+            "{} · {}: {unread}",
+            channel.name,
+            t("native.unreadLabel")
         ))
     } else {
         response.on_hover_text(&channel.name)
@@ -651,12 +674,13 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
         )
         .map(ChannelAction::Notification);
         if crate::space_actions::can_manage_channels(app, Some(channel))
-            && ui.button("Изменить канал…").clicked()
+            && ui.button(t("spaces.channels.settings")).clicked()
         {
             action = Some(ChannelAction::EditChannel(channel.id.clone()));
             ui.close();
         }
-        if crate::space_permissions::available(app) && ui.button("Права канала…").clicked()
+        if crate::space_permissions::available(app)
+            && ui.button(t("native.channelAccess")).clicked()
         {
             action = Some(ChannelAction::Permissions(
                 crate::space_permissions::Entity::channel(channel),
@@ -672,8 +696,9 @@ fn channel_row(ui: &mut Ui, app: &App, channel: &Channel) -> Option<ChannelActio
             ui_style::MUTED
         };
         ui_style::paint_icon(ui, chat_rect.center(), Icon::Chat, chat_color);
-        chat.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Открыть чат канала"));
-        if chat.on_hover_text("Открыть чат канала").clicked() {
+        let label = t("voice.chatPanel.openChannel").replace("{{channel}}", &channel.name);
+        chat.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, &label));
+        if chat.on_hover_text(label).clicked() {
             action = Some(ChannelAction::Chat(channel.id.clone()));
         }
     }
@@ -727,7 +752,7 @@ fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
             .or_else(|| member.map(|member| &member.user.account))
             .or(own);
         let name = member.map_or_else(
-            || user.map_or("Участник", display_name),
+            || user.map_or(t("native.member"), display_name),
             |member| member.name(),
         );
         let status = app.voice_roster.status_for(channel, id);
@@ -767,22 +792,22 @@ fn voice_occupants(ui: &mut Ui, app: &App, channel: &str) {
             (
                 status.is_deafened,
                 Control::Headphones(true),
-                "Звук выключен",
+                t("native.deaf"),
             ),
             (
                 status.is_muted && !status.is_deafened,
                 Control::Microphone(true),
-                "Микрофон выключен",
+                t("native.micMuted"),
             ),
             (
                 status.is_camera_on,
                 Control::Camera(false),
-                "Камера включена",
+                t("native.videoOn"),
             ),
             (
                 status.is_screen_sharing,
                 Control::Screen,
-                "Демонстрация экрана",
+                t("voice.controls.shareScreen"),
             ),
         ];
         let status_width =
@@ -861,14 +886,14 @@ fn account(ui: &mut Ui, app: &mut App) {
     let microphone_off = app.voice_muted || app.voice_deafened;
     let microphone_blocker = app.microphone_blocker();
     let microphone_label = microphone_blocker.unwrap_or(if microphone_off {
-        "Включить микрофон"
+        t("spaces.sidebar.userArea.unmute")
     } else {
-        "Выключить микрофон"
+        t("spaces.sidebar.userArea.mute")
     });
     let audio_label = if app.voice_deafened {
-        "Включить звук"
+        t("spaces.sidebar.userArea.undeafen")
     } else {
-        "Выключить звук"
+        t("voice.controls.deafen")
     };
     let mut toggle_microphone = false;
     let mut toggle_audio = false;
@@ -942,24 +967,24 @@ fn account(ui: &mut Ui, app: &mut App) {
             )
             .clicked();
             let input = show_arrows.then(|| {
-                ui_style::icon_button(ui, Icon::Down, "Настройки микрофона", [15.0, 30.0], true)
+                ui_style::icon_button(ui, Icon::Down, t("native.mic"), [15.0, 30.0], true)
             });
             toggle_audio = icon_control(
                 ui,
                 if connected {
                     audio_label
                 } else {
-                    "Управление звуком доступно в звонке"
+                    t("native.callOnly")
                 },
                 Control::Headphones(app.voice_deafened),
                 connected,
             )
             .clicked();
             let output = show_arrows.then(|| {
-                ui_style::icon_button(ui, Icon::Down, "Настройки вывода звука", [15.0, 30.0], true)
+                ui_style::icon_button(ui, Icon::Down, t("native.output"), [15.0, 30.0], true)
             });
             settings_open =
-                icon_control(ui, "Настройки пользователя", Control::Settings, true).clicked();
+                icon_control(ui, t("settings.nav.userSettings"), Control::Settings, true).clicked();
             (input, output)
         })
         .inner;
@@ -1009,7 +1034,7 @@ fn audio_popup(ui: &Ui, app: &mut App, button: &egui::Response, scope: Scope, an
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
-            "Настройки голоса",
+            t("spaces.sidebar.userArea.voiceSettings"),
             semibold(15.0),
             TEXT,
         );
@@ -1019,7 +1044,13 @@ fn audio_popup(ui: &Ui, app: &mut App, button: &egui::Response, scope: Scope, an
             Control::Settings,
             ui_style::MUTED,
         );
-        response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, "Настройки голоса"));
+        response.widget_info(|| {
+            WidgetInfo::labeled(
+                WidgetType::Button,
+                true,
+                t("spaces.sidebar.userArea.voiceSettings"),
+            )
+        });
         if response.clicked() {
             app.settings_page = Some(crate::ui_settings::Page::Voice);
             app.open_audio_devices();
@@ -1030,28 +1061,40 @@ fn audio_popup(ui: &Ui, app: &mut App, button: &egui::Response, scope: Scope, an
 
 #[derive(Clone, Copy)]
 enum Control {
-    Search,
-    Reload,
     Settings,
     Call,
     Microphone(bool),
     Headphones(bool),
     Camera(bool),
     Screen,
+    QuickShare,
+    Noise,
+    Chat,
+    Fullscreen,
     HangUp,
     Signal,
 }
 
 fn icon_control(ui: &mut Ui, label: &str, glyph: Control, enabled: bool) -> egui::Response {
-    control_button(ui, label, glyph, enabled, None)
+    control_button(ui, label, glyph, enabled, None, None)
 }
 
 pub(crate) fn direct_video_button(ui: &mut Ui, enabled: bool) -> egui::Response {
-    icon_control(ui, "Видеозвонок", Control::Camera(true), enabled)
+    icon_control(
+        ui,
+        t("spaces.main.dm.startVideoCall"),
+        Control::Camera(true),
+        enabled,
+    )
 }
 
 pub(crate) fn direct_call_button(ui: &mut Ui, enabled: bool) -> egui::Response {
-    icon_control(ui, "Позвонить", Control::Call, enabled)
+    icon_control(
+        ui,
+        t("spaces.main.dm.startVoiceCall"),
+        Control::Call,
+        enabled,
+    )
 }
 
 pub(crate) fn camera_control(
@@ -1059,8 +1102,16 @@ pub(crate) fn camera_control(
     label: &str,
     enabled: bool,
     active: bool,
+    circle: Option<f32>,
 ) -> egui::Response {
-    control_button(ui, label, Control::Camera(active), enabled, Some(active))
+    control_button(
+        ui,
+        label,
+        Control::Camera(active),
+        enabled,
+        Some(active),
+        circle,
+    )
 }
 
 fn control_button(
@@ -1069,15 +1120,35 @@ fn control_button(
     glyph: Control,
     enabled: bool,
     tile_active: Option<bool>,
+    circle: Option<f32>,
 ) -> egui::Response {
-    let size = if tile_active.is_some() {
+    let size = if let Some(diameter) = circle {
+        vec2(diameter, diameter)
+    } else if tile_active.is_some() {
         vec2(ui.available_width(), 34.0)
     } else {
         vec2(30.0, 30.0)
     };
     let response = ui.add_enabled(enabled, Button::new("").min_size(size).frame(false));
     let hovered = response.hovered() || response.has_focus();
-    if let Some(active) = tile_active {
+    let end_call = matches!(glyph, Control::HangUp) && circle.is_some();
+    if let Some(diameter) = circle {
+        let fill = if end_call {
+            if hovered {
+                Color32::from_rgb(244, 99, 124)
+            } else {
+                Color32::from_rgb(253, 164, 175)
+            }
+        } else if tile_active == Some(true) {
+            Color32::from_rgb(45, 68, 61)
+        } else if hovered {
+            ELEVATED
+        } else {
+            SIDEBAR
+        };
+        ui.painter()
+            .circle_filled(response.rect.center(), diameter * 0.5, fill);
+    } else if let Some(active) = tile_active {
         let fill = if active {
             Color32::from_rgb(45, 68, 61)
         } else if hovered {
@@ -1089,7 +1160,9 @@ fn control_button(
     } else if hovered {
         ui.painter().rect_filled(response.rect, 6, ELEVATED);
     }
-    let base_color = if matches!(
+    let base_color = if end_call {
+        Color32::WHITE
+    } else if matches!(
         glyph,
         Control::HangUp | Control::Microphone(true) | Control::Headphones(true)
     ) {
@@ -1133,22 +1206,6 @@ fn paint_control(ui: &Ui, center: egui::Pos2, glyph: Control, color: Color32) {
         ui.painter().add(egui::Shape::line(points, stroke));
     };
     match glyph {
-        Control::Search => {
-            ui.painter()
-                .circle_stroke(center - vec2(2.0, 2.0), 4.5, stroke);
-            line(vec2(1.5, 1.5), vec2(6.0, 6.0));
-        }
-        Control::Reload => {
-            let points: Vec<_> = (0..=20)
-                .map(|step| {
-                    let angle = step as f32 / 20.0 * 5.0;
-                    center + vec2(5.0 * angle.cos(), -5.0 * angle.sin())
-                })
-                .collect();
-            ui.painter().add(egui::Shape::line(points, stroke));
-            line(vec2(1.0, -5.0), vec2(6.0, -5.0));
-            line(vec2(6.0, -5.0), vec2(6.0, -0.5));
-        }
         Control::Settings => {
             ui.painter().circle_stroke(center, 5.5, stroke);
             ui.painter().circle_stroke(center, 2.1, stroke);
@@ -1198,6 +1255,35 @@ fn paint_control(ui: &Ui, center: egui::Pos2, glyph: Control, color: Color32) {
                 line(vec2(-8.0, -7.0), vec2(8.0, 7.0));
             }
         }
+        Control::Fullscreen => {
+            for x in [-1.0, 1.0] {
+                for y in [-1.0, 1.0] {
+                    line(vec2(7.0 * x, 3.0 * y), vec2(7.0 * x, 7.0 * y));
+                    line(vec2(3.0 * x, 7.0 * y), vec2(7.0 * x, 7.0 * y));
+                }
+            }
+        }
+        Control::Chat => ui_style::paint_icon(ui, center, Icon::Chat, color),
+        Control::Noise => {
+            paint_control(ui, center, Control::Microphone(false), color);
+            for x in [-1.0, 1.0] {
+                line(vec2(x * 8.0, -5.0), vec2(x * 8.0, 1.0));
+            }
+        }
+        Control::QuickShare => {
+            box_outline(vec2(0.0, -1.5), vec2(15.0, 11.0), 1);
+            line(vec2(-3.0, 7.0), vec2(3.0, 7.0));
+            line(vec2(0.0, 4.0), vec2(0.0, 7.0));
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![
+                    center + vec2(-1.5, -4.5),
+                    center + vec2(3.0, -1.5),
+                    center + vec2(-1.5, 1.5),
+                ],
+                color,
+                Stroke::NONE,
+            ));
+        }
         Control::Screen => {
             box_outline(vec2(0.0, -1.5), vec2(15.0, 10.0), 1);
             line(vec2(-5.0, 6.0), vec2(5.0, 6.0));
@@ -1226,148 +1312,311 @@ fn paint_control(ui: &Ui, center: egui::Pos2, glyph: Control, color: Color32) {
 }
 
 fn direct_header(ui: &mut Ui, app: &mut App) {
-    let width = ui.available_width();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
     ui.painter().hline(
         rect.x_range(),
         rect.bottom() - 0.5,
         Stroke::new(1.0_f32, BORDER),
     );
-    ui.scope_builder(
-        egui::UiBuilder::new().max_rect(rect.shrink2(vec2(10.0, 8.0))),
-        |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                let id = ui.make_persistent_id("backspace-direct-search");
-                let submit = ui.memory(|m| m.has_focus(id)) && plain_enter(ui);
-                let edit = ui.add_sized(
-                    [(ui.available_width() - 34.0).max(0.0), 29.0],
-                    TextEdit::singleline(&mut app.direct.query)
-                        .id(id)
-                        .font(FontId::proportional(12.0))
-                        .hint_text("Найти или начать беседу")
-                        .margin(Margin::symmetric(8, 4)),
-                );
-                if edit.changed() {
-                    app.direct.query_changed();
-                }
-                let enabled = !app.direct.searching && !app.direct.query.trim().is_empty();
-                if (icon_control(ui, "Найти пользователя", Control::Search, enabled).clicked()
-                    || submit)
-                    && enabled
-                {
-                    app.search_direct();
-                }
-            });
+    let input = rect.shrink2(vec2(10.0, 8.0));
+    let response = ui.interact(input, ui.id().with("direct-search"), Sense::click());
+    let label = t("dm.search.trigger");
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+    ui.painter().rect(
+        input,
+        4,
+        Color32::from_rgb(17, 17, 24),
+        Stroke::new(1.0_f32, if response.has_focus() { ACCENT } else { BORDER }),
+        StrokeKind::Inside,
+    );
+    ui.painter().with_clip_rect(input.shrink(5.0)).text(
+        input.left_center() + vec2(9.0, 0.0),
+        Align2::LEFT_CENTER,
+        label,
+        FontId::proportional(13.0),
+        if response.hovered() {
+            SECONDARY
+        } else {
+            ui_style::MUTED
         },
     );
-}
-fn direct_sidebar(ui: &mut Ui, app: &mut App) {
-    let friends = app.selected_channel.is_none() && !app.explore.open;
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
-    if friends || response.hovered() || response.has_focus() {
-        ui.painter().rect_filled(rect, 6, ui_style::ELEVATED);
-    }
-    let center = rect.left_center() + vec2(18.0, 0.0);
-    let color = if friends { TEXT } else { SECONDARY };
-    ui.painter()
-        .circle_filled(center - vec2(0.0, 5.0), 3.5, color);
-    ui.painter().rect_filled(
-        Rect::from_center_size(center + vec2(0.0, 4.0), vec2(14.0, 6.0)),
-        3,
-        color,
-    );
-    ui.painter().text(
-        rect.left_center() + vec2(39.0, 0.0),
-        Align2::LEFT_CENTER,
-        "Друзья",
-        semibold(16.0),
-        color,
-    );
-    response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, friends, "Друзья"));
     if response.clicked() {
-        app.show_friends();
+        app.direct.start_search();
+    }
+}
+
+pub(crate) fn direct_search(ctx: &egui::Context, app: &mut App) {
+    if !app.direct.search_open {
+        return;
+    }
+    if app.chat_kind != ChatKind::Direct {
+        app.direct.finish_search();
+        return;
+    }
+    let mut group = false;
+    let mut close = false;
+    let now = std::time::Instant::now();
+    let dialog = egui::Modal::new(egui::Id::new("new-direct-message"))
+        .frame(ui_style::modal_frame(ctx))
+        .show(ctx, |ui| {
+            ui.set_width((ctx.content_rect().width() - 60.0).clamp(170.0, 450.0));
+            ui.spacing_mut().item_spacing.y = 10.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.add(
+                    egui::Label::new(RichText::new(t("dm.newDm.title")).font(semibold(18.0)))
+                        .truncate(),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    close = ui_style::icon_button(
+                        ui,
+                        Icon::Close,
+                        t("common.actions.close"),
+                        [28.0, 28.0],
+                        true,
+                    )
+                    .clicked();
+                });
+            });
+            ScrollArea::vertical()
+                .id_salt("dm-dialog-body")
+                .max_height((ctx.content_rect().height() - 112.0).clamp(34.0, 460.0))
+                .show(ui, |ui| {
+                    let id = ui.make_persistent_id("new-direct-input");
+                    let enter = ui.memory(|m| m.has_focus(id)) && plain_enter(ui);
+                    let input = ui.add_enabled(
+                        !app.direct.opening,
+                        TextEdit::singleline(&mut app.direct.query)
+                            .id(id)
+                            .desired_width(f32::INFINITY)
+                            .margin(Margin::symmetric(10, 9))
+                            .hint_text(t("dm.newDm.searchPlaceholder")),
+                    );
+                    if std::mem::take(&mut app.direct.focus_search) {
+                        input.request_focus();
+                    }
+                    if input.changed() {
+                        app.direct.query_changed();
+                        if app.direct.query.trim().chars().count() >= 2 {
+                            app.direct.search_at = Some(now + Duration::from_millis(300));
+                        }
+                    }
+                    if let Some(at) = app.direct.search_at {
+                        if at <= now || enter {
+                            app.search_direct();
+                        } else {
+                            ctx.request_repaint_after(at - now);
+                        }
+                    } else if enter && !app.direct.searched {
+                        app.search_direct();
+                    }
+                    if let Some(error) = &app.direct.error {
+                        ui.colored_label(DANGER, error);
+                    }
+                    if app.direct.opening || app.direct.searching {
+                        ui.spinner();
+                    }
+                    let recent = app.direct.query.trim().is_empty();
+                    let results = if recent {
+                        &app.direct.social.list.friends
+                    } else {
+                        &app.direct.results
+                    };
+                    let mut open = None;
+                    ScrollArea::vertical()
+                        .id_salt("dm-users")
+                        .max_height((ctx.content_rect().height() - 224.0).clamp(38.0, 315.0))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            if app.direct.searched && results.is_empty() {
+                                ui.label(RichText::new(t("dm.newDm.noUsers")).color(SECONDARY));
+                            }
+                            for user in results {
+                                let host = user
+                                    .delivered_by
+                                    .as_ref()
+                                    .and_then(|origin| origin.host_str());
+                                let mut name =
+                                    format!("{} · @{}", display_name(user), user.username);
+                                if let Some(host) = host {
+                                    name.push_str(&format!(" · {host}"));
+                                }
+                                let response = ui
+                                    .push_id((&user.id, &user.delivered_by, "direct-user"), |ui| {
+                                        profile_row(
+                                            ui,
+                                            app,
+                                            Some(user),
+                                            &name,
+                                            (None, 0),
+                                            false,
+                                            !app.direct.opening,
+                                        )
+                                    })
+                                    .inner;
+                                if response.clicked()
+                                    || (enter
+                                        && !input.changed()
+                                        && results.len() == 1
+                                        && !recent
+                                        && !app.direct.opening)
+                                {
+                                    open = Some(user.clone());
+                                }
+                            }
+                        });
+                    if let Some(user) = open {
+                        if let Some(origin) = user.delivered_by.clone() {
+                            app.open_direct_person(user, origin);
+                        } else {
+                            app.open_direct_chat(user.id);
+                        }
+                    }
+                    ui_style::rule(ui);
+                    group = ui
+                        .add_enabled(
+                            !app.direct.opening,
+                            Button::new(t("native.newGroup")).frame(false),
+                        )
+                        .clicked();
+                });
+        });
+    if group || close || dialog.should_close() {
+        app.direct.finish_search();
+        if group {
+            app.new_group_dm();
+        }
+    }
+}
+
+fn direct_sidebar(ui: &mut Ui, app: &mut App) {
+    for (page, label) in [
+        (Home::Friends, t("common.labels.friends")),
+        (Home::Explore, t("spaces.sidebar.dmList.explore")),
+        (Home::Project, "Backspace"),
+    ] {
+        let selected = app.selected_channel.is_none() && app.home == page;
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::click());
+        if selected || response.hovered() || response.has_focus() {
+            ui.painter().rect_filled(
+                rect,
+                6,
+                Color32::from_white_alpha(if selected { 41 } else { 18 }),
+            );
+        }
+        let color = if selected {
+            TEXT
+        } else if response.hovered() {
+            SECONDARY
+        } else {
+            ui_style::MUTED
+        };
+        let center = rect.left_center() + vec2(20.0, 0.0);
+        match page {
+            Home::Friends => {
+                ui.painter().circle_stroke(
+                    center + vec2(3.0, -6.0),
+                    3.0,
+                    Stroke::new(2.0_f32, color),
+                );
+                ui.painter().circle_filled(
+                    center - vec2(8.0, 2.0),
+                    3.5,
+                    color.gamma_multiply(0.55),
+                );
+                ui.painter().rect_filled(
+                    Rect::from_center_size(center + vec2(3.0, 4.0), vec2(16.0, 6.0)),
+                    3,
+                    color,
+                );
+            }
+            Home::Explore => ui_style::paint_icon(ui, center, Icon::Compass, color),
+            Home::Project => {
+                crate::project::mark(ui, center, color);
+                if app.project.unseen {
+                    ui.painter()
+                        .circle_filled(rect.right_center() - vec2(12.0, 0.0), 3.5, ONLINE);
+                }
+            }
+        }
+        ui.painter()
+            .with_clip_rect(rect.intersect(ui.clip_rect()))
+            .text(
+                rect.left_center() + vec2(44.0, 0.0),
+                Align2::LEFT_CENTER,
+                label,
+                if selected {
+                    semibold(16.0)
+                } else {
+                    FontId::proportional(16.0)
+                },
+                color,
+            );
+        response.widget_info(|| WidgetInfo::selected(WidgetType::Button, true, selected, label));
+        if response.clicked() {
+            match page {
+                Home::Friends => app.show_friends(),
+                Home::Explore => app.show_explore(),
+                Home::Project => app.show_project(),
+            }
+        }
     }
     ui.add_space(8.0);
-    if app.direct.searching {
-        ui.horizontal(|ui| {
+    if !app.direct.search_open {
+        if app.direct.opening {
             ui.spinner();
-            ui.label(RichText::new("Поиск пользователей…").color(SECONDARY));
-        });
-    } else if app.direct.searched && app.direct.results.is_empty() {
-        ui.label(RichText::new("Пользователи не найдены").color(SECONDARY));
-    }
-    let mut open = None;
-    for user in &app.direct.results {
-        let host = user
-            .delivered_by
-            .as_ref()
-            .and_then(|origin| origin.host_str());
-        let name = if let Some(host) = host {
-            format!("{} · @{} · {}", display_name(user), user.username, host)
-        } else {
-            format!("{} · @{}", display_name(user), user.username)
-        };
-        let response = ui
-            .push_id((&user.id, &user.delivered_by, "direct-user"), |ui| {
-                profile_row(
-                    ui,
-                    app,
-                    Some(user),
-                    &name,
-                    (None, 0),
-                    false,
-                    !app.direct.opening,
-                )
-            })
-            .inner;
-        if response.clicked() {
-            open = Some(user.clone());
         }
-    }
-    if let Some(user) = open {
-        if let Some(origin) = user.delivered_by.clone() {
-            app.open_direct_person(user, origin);
-        } else {
-            app.open_direct_chat(user.id);
+        if let Some(error) = &app.direct.error {
+            ui.label(RichText::new(error).color(DANGER));
         }
-    }
-    if app.direct.opening {
-        ui.label(RichText::new("Открываем диалог…").color(SECONDARY));
-    }
-    if let Some(error) = &app.direct.error {
-        ui.label(RichText::new(error).color(DANGER));
     }
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Личные сообщения")
-                .font(semibold(12.0))
-                .color(SECONDARY),
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(t("spaces.sidebar.directMessages"))
+                    .font(semibold(12.0))
+                    .color(ui_style::MUTED),
+            )
+            .truncate(),
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if app.direct.loading {
                 ui.spinner();
-            } else if icon_control(ui, "Обновить список диалогов", Control::Reload, true).clicked()
-            {
-                app.load_direct_channels();
             }
-            if ui
-                .add(
-                    Button::new(RichText::new("+").size(17.0))
-                        .frame(false)
-                        .min_size(vec2(24.0, 27.0)),
-                )
-                .on_hover_text("Новый групповой диалог")
-                .clicked()
-            {
-                app.new_group_dm();
+            let add = ui.add(
+                Button::new(RichText::new("+").size(19.0).color(ui_style::MUTED))
+                    .frame(false)
+                    .min_size(vec2(24.0, 26.0)),
+            );
+            add.context_menu(|ui| {
+                if ui.button(t("native.newGroup")).clicked() {
+                    ui.close();
+                    app.new_group_dm();
+                }
+                if ui.button(t("native.refreshDms")).clicked() {
+                    ui.close();
+                    app.load_direct_channels();
+                }
+            });
+            if add.on_hover_text(t("dm.newDm.title")).clicked() {
+                app.direct.start_search();
             }
         });
     });
     if !app.direct.loading && app.direct.channels.is_empty() {
-        ui.label(RichText::new("Нет диалогов").color(SECONDARY));
+        ui.vertical_centered(|ui| {
+            ui.add_space(14.0);
+            crate::ui_friends::mascot(ui, 80.0, true);
+            ui.add_space(7.0);
+            ui.label(
+                RichText::new(t("dm.list.empty"))
+                    .size(13.0)
+                    .color(ui_style::MUTED),
+            );
+        });
     }
     let mut selected = None;
     let mut manage = None;
@@ -1408,11 +1657,11 @@ fn direct_sidebar(ui: &mut Ui, app: &mut App) {
         }
         response.context_menu(|ui| {
             if dialog.owner_id.is_some() {
-                if ui.button("Управление группой").clicked() {
+                if ui.button(t("native.manageGroup")).clicked() {
                     manage = Some(dialog.id.clone());
                     ui.close();
                 }
-            } else if ui.button("Закрыть диалог").clicked() {
+            } else if ui.button(t("native.closeDm")).clicked() {
                 close = Some(dialog.id.clone());
                 ui.close();
             }
@@ -1600,12 +1849,15 @@ fn unread_badge(ui: &Ui, row: Rect, right: f32, count: u32) -> f32 {
 }
 
 fn voice_panel(ui: &mut Ui, app: &mut App) {
-    let connected = app.voice_channel.is_some() && !app.voice_connecting;
+    let connected = app.voice_active
+        && app.media_room.as_ref().is_some_and(|room| {
+            room.connection_state() == livekit::prelude::ConnectionState::Connected
+        });
     let calling = matches!(
         app.dm_call,
         dm_call::State::Outgoing { .. } | dm_call::State::Connecting { .. }
     );
-    if connected || app.voice_connecting || calling {
+    if app.voice_channel.is_some() || app.voice_connecting || calling {
         let name: Option<String> = if let Some(id) = app
             .dm_call
             .dm_channel_id()
@@ -1637,11 +1889,11 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
             let (rect, open) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
             {
                 let title = if connected {
-                    "Голос подключён"
+                    t("voice.status.connected")
                 } else if matches!(app.dm_call, dm_call::State::Outgoing { .. }) {
-                    "Вызов…"
+                    t("native.call")
                 } else {
-                    "Подключение к звонку…"
+                    t("native.joining")
                 };
                 let painter = ui.painter().with_clip_rect(rect);
                 painter.text(
@@ -1661,15 +1913,16 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                     );
                 }
             }
-            if open.on_hover_text("Открыть звонок").clicked() && app.voice_channel.is_some()
+            if open.on_hover_text(t("mobile.chat.openCall")).clicked()
+                && app.voice_channel.is_some()
             {
-                app.explore.open = false;
+                app.home = Home::Friends;
                 app.viewing_voice = true;
             }
             let label = if connected {
-                "Отключиться от звонка"
+                t("voice.mobileCall.disconnect")
             } else {
-                "Отменить подключение"
+                t("native.cancelCall")
             };
             leave = icon_control(ui, label, Control::HangUp, true).clicked();
         });
@@ -1682,10 +1935,10 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
         ui.add(egui::Label::new(RichText::new(status).color(DANGER).size(13.0)).wrap());
     }
 
-    if connected {
+    if app.voice_channel.is_some() && !app.voice_connecting {
         if app.microphone_starting() {
             ui.label(
-                RichText::new("Микрофон запускается…")
+                RichText::new(t("native.startingMic"))
                     .color(SECONDARY)
                     .size(12.0),
             );
@@ -1693,17 +1946,44 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
         if let Some(error) = &app.audio_error {
             ui.label(RichText::new(error).color(DANGER).size(12.0));
         }
-        ui.columns(2, |columns| {
-            app.camera_button(&mut columns[0]);
-            screen_button(&mut columns[1], app);
+        ui.spacing_mut().item_spacing.x = 4.0;
+        let wide = ui.available_width() >= 195.0;
+        ui.columns(if wide { 4 } else { 2 }, |columns| {
+            app.camera_button(&mut columns[0], None);
+            screen_button(&mut columns[1], app, None);
+            if wide {
+                quick_share(&mut columns[2], app, None);
+                let noise = app.preferences.audio.processing.rnnoise;
+                let label = t(if noise {
+                    "voice.controls.noiseSuppressionOff"
+                } else {
+                    "voice.controls.noiseSuppressionOn"
+                });
+                if control_button(
+                    &mut columns[3],
+                    label,
+                    Control::Noise,
+                    true,
+                    Some(noise),
+                    None,
+                )
+                .clicked()
+                {
+                    app.audio_selection
+                        .send_modify(|selection| selection.processing.rnnoise = !noise);
+                    app.preferences.audio = app.audio_selection.borrow().clone();
+                    app.save_preferences();
+                }
+            }
         });
+        ui.spacing_mut().item_spacing.x = 8.0;
         if let Some(status) = &app.share_status {
             ui.label(RichText::new(status).color(DANGER).size(13.0));
         }
 
         if !app.viewing_voice && !app.video_offers.is_empty() {
             ui.separator();
-            ui.label(RichText::new("Видео участников").size(12.0));
+            ui.label(RichText::new(t("native.video")).size(12.0));
             let mut watch = None;
             ScrollArea::vertical()
                 .id_salt("video-offers")
@@ -1712,9 +1992,9 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
                     for offer in &app.video_offers {
                         let selected = app.watched_video.as_ref() == Some(&offer.target);
                         let kind = if offer.target.source == TrackSource::Camera {
-                            "Камера"
+                            t("settings.voice.video.camera.label")
                         } else {
-                            "Смотреть стрим"
+                            t("native.watch")
                         };
                         let label = format!("{kind} · {}", offer.name);
                         if nav_item(ui, &label, selected, true).clicked() {
@@ -1729,13 +2009,33 @@ fn voice_panel(ui: &mut Ui, app: &mut App) {
     }
 }
 
-fn screen_button(ui: &mut Ui, app: &mut App) {
+fn quick_share(ui: &mut Ui, app: &mut App, circle: Option<f32>) {
+    let active = app.share_phase == SharePhase::Active;
+    let enabled = app.can_share_screen(false)
+        && !app.share_pending
+        && app.picker_task.is_none()
+        && (active || app.share_phase == SharePhase::Idle);
+    if control_button(
+        ui,
+        t("native.quickShare"),
+        Control::QuickShare,
+        enabled,
+        Some(false),
+        circle,
+    )
+    .clicked()
+    {
+        app.choose_window();
+    }
+}
+
+fn screen_button(ui: &mut Ui, app: &mut App, circle: Option<f32>) {
     let (text, enabled) = match app.share_phase {
-        SharePhase::Idle => ("Демонстрация экрана", app.can_share_screen(false)),
-        SharePhase::Selecting => ("Отменить выбор", true),
-        SharePhase::Starting => ("Отменить демонстрацию", true),
-        SharePhase::Active => ("Управление демонстрацией", true),
-        SharePhase::Stopping => ("Демонстрация завершается…", false),
+        SharePhase::Idle => (t("voice.controls.shareScreen"), app.can_share_screen(false)),
+        SharePhase::Selecting => (t("native.cancelPick"), true),
+        SharePhase::Starting => (t("native.cancelStream"), true),
+        SharePhase::Active => (t("voice.controls.shareOptions"), true),
+        SharePhase::Stopping => (t("native.stoppingStream"), false),
     };
     let response = control_button(
         ui,
@@ -1743,11 +2043,15 @@ fn screen_button(ui: &mut Ui, app: &mut App) {
         Control::Screen,
         enabled,
         Some(app.share_phase == SharePhase::Active),
+        circle,
     );
     if let Some(active) = app.share_active {
         egui::Popup::menu(&response).show(|ui| {
             if ui
-                .add_enabled(!app.share_pending, Button::new("Сменить источник"))
+                .add_enabled(
+                    !app.share_pending,
+                    Button::new(t("voice.screenPicker.replaceTitle")),
+                )
                 .clicked()
             {
                 app.open_share_menu();
@@ -1757,19 +2061,19 @@ fn screen_button(ui: &mut Ui, app: &mut App) {
             if ui
                 .add_enabled(
                     !app.share_pending && active.monitor && (audio || app.can_share_screen(true)),
-                    egui::Checkbox::new(&mut audio, "Системный звук"),
+                    egui::Checkbox::new(&mut audio, t("voice.streamSettings.systemAudio")),
                 )
                 .changed()
             {
                 app.set_screen_audio(audio);
             }
             if app.share_pending {
-                ui.label("Применяем настройки…");
+                ui.label(t("native.applying"));
             }
             if let Some(error) = &app.share_status {
                 ui.label(RichText::new(error).color(DANGER));
             }
-            if ui.button("Остановить демонстрацию").clicked() {
+            if ui.button(t("voice.controls.stopSharing")).clicked() {
                 app.stop_screen_share();
                 ui.close();
             }
@@ -1783,41 +2087,92 @@ fn screen_button(ui: &mut Ui, app: &mut App) {
     }
 }
 
-pub(crate) fn call_controls(ui: &mut Ui, app: &mut App) {
+pub(crate) fn call_controls(ui: &mut Ui, app: &mut App, diameter: f32, count: usize) {
+    let circle = Some(diameter);
     let blocker = app.microphone_blocker();
-    let label = blocker.unwrap_or(if app.voice_muted {
-        "Включить микрофон"
+    let label = blocker.unwrap_or(t(if app.voice_muted {
+        "voice.controls.unmute"
     } else {
-        "Выключить микрофон"
-    });
-    if icon_control(
+        "voice.controls.mute"
+    }));
+    if control_button(
         ui,
         label,
         Control::Microphone(app.voice_muted),
         blocker.is_none(),
+        None,
+        circle,
     )
     .clicked()
     {
         app.toggle_voice_mute();
     }
-    let label = if app.voice_deafened {
-        "Включить звук"
+    let label = t(if app.voice_deafened {
+        "voice.controls.undeafen"
     } else {
-        "Выключить звук"
-    };
-    if icon_control(
+        "voice.controls.deafen"
+    });
+    if control_button(
         ui,
         label,
         Control::Headphones(app.voice_deafened),
         app.media_room.is_some(),
+        None,
+        circle,
     )
     .clicked()
     {
         app.toggle_voice_deafen();
     }
-    ui.allocate_ui(vec2(37.0, 34.0), |ui| app.camera_button(ui));
-    ui.allocate_ui(vec2(37.0, 34.0), |ui| screen_button(ui, app));
-    if icon_control(ui, "Отключиться", Control::HangUp, true).clicked() {
+    app.camera_button(ui, circle);
+    screen_button(ui, app, circle);
+    if count == 8 {
+        quick_share(ui, app, circle);
+    }
+    if count >= 6
+        && control_button(
+            ui,
+            t("voice.controls.toggleChat"),
+            Control::Chat,
+            true,
+            Some(app.voice_chat_visible()),
+            circle,
+        )
+        .clicked()
+    {
+        app.set_stream_fullscreen(false);
+        app.toggle_voice_chat();
+    }
+    if count == 8 {
+        let fullscreen = app.stream_viewer.fullscreen;
+        let label = t(if fullscreen {
+            "voice.controls.exitFullscreen"
+        } else {
+            "voice.controls.fullscreen"
+        });
+        if control_button(
+            ui,
+            label,
+            Control::Fullscreen,
+            true,
+            Some(fullscreen),
+            circle,
+        )
+        .clicked()
+        {
+            app.set_stream_fullscreen(!fullscreen);
+        }
+    }
+    if control_button(
+        ui,
+        t("voice.mobileCall.disconnect"),
+        Control::HangUp,
+        true,
+        None,
+        circle,
+    )
+    .clicked()
+    {
         app.leave_voice();
     }
 }

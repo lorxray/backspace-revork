@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::sync::Arc;
 
 use eframe::egui::{self, Context, RichText, ScrollArea, Ui};
@@ -63,7 +64,7 @@ impl CameraUi {
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
                     self.devices = None;
-                    self.status = Some("Не удалось получить список камер.".into());
+                    self.status = Some(t("native.cameraListError").into());
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
             }
@@ -77,9 +78,7 @@ impl CameraUi {
             let update = capture.updates.borrow_and_update();
             match &*update {
                 CaptureState::Ended(result) => self.status = result.as_ref().err().cloned(),
-                _ if channel_state.is_err() => {
-                    self.status = Some("Камера остановилась неожиданно.".into())
-                }
+                _ if channel_state.is_err() => self.status = Some(t("native.cameraStopped").into()),
                 _ => return true,
             }
             drop(update);
@@ -88,27 +87,43 @@ impl CameraUi {
         changed
     }
 
-    pub(crate) fn button(&mut self, ui: &mut Ui, runtime: &Handle, room: Option<&Room>) {
+    pub(crate) fn button(
+        &mut self,
+        ui: &mut Ui,
+        runtime: &Handle,
+        room: Option<&Room>,
+        circle: Option<f32>,
+    ) {
         let clicked = if let Some(capture) = &self.capture {
             let label = match (&*capture.updates.borrow(), capture.stop.is_some()) {
-                (_, false) => "Камера выключается…",
-                (CaptureState::Starting, true) => "Отменить включение камеры",
-                _ => "Выключить камеру",
+                (_, false) => t("native.cameraStopping"),
+                (CaptureState::Starting, true) => t("native.cancelCamera"),
+                _ => t("voice.controls.cameraOff"),
             };
-            camera_control(ui, label, capture.stop.is_some(), self.is_broadcasting()).clicked()
+            camera_control(
+                ui,
+                label,
+                capture.stop.is_some(),
+                self.is_broadcasting(),
+                circle,
+            )
+            .clicked()
         } else {
             camera_control(
                 ui,
-                "Включить камеру",
+                t("voice.controls.cameraOn"),
                 room.is_some_and(camera_available),
                 false,
+                circle,
             )
             .clicked()
         };
         if clicked {
             self.toggle(ui.ctx(), runtime, room);
         }
-        if let Some(status) = &self.status {
+        if circle.is_none()
+            && let Some(status) = &self.status
+        {
             ui.label(RichText::new(status).size(13.0));
         }
     }
@@ -136,13 +151,13 @@ impl CameraUi {
         let Some(devices) = &self.devices else { return };
         let mut selected = None;
         let response = egui::Modal::new(egui::Id::new("camera-selection")).show(ctx, |ui| {
-            ui.heading("Камера");
+            ui.heading(t("settings.voice.video.camera.label"));
             match devices {
                 DeviceMenu::Loading(_) => {
                     ui.spinner();
                 }
                 DeviceMenu::Ready(devices) if devices.is_empty() => {
-                    ui.label("Windows не обнаружила камер.");
+                    ui.label(t("settings.voice.video.camera.none"));
                 }
                 DeviceMenu::Ready(devices) => {
                     ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
@@ -156,7 +171,7 @@ impl CameraUi {
                     });
                 }
             }
-            ui.button("Отмена").clicked()
+            ui.button(t("common.actions.cancel")).clicked()
         });
         if response.inner || response.should_close() {
             self.devices = None;

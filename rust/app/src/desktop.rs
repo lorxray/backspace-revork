@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::{
     io,
     os::windows::ffi::OsStrExt,
@@ -164,7 +165,10 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
     let mode_changed = ui
         .add_enabled(
             enable,
-            egui::Checkbox::new(&mut minimized, "Запускать свёрнутым"),
+            egui::Checkbox::new(
+                &mut minimized,
+                t("settings.desktop.autoLaunch.startMinimized.label"),
+            ),
         )
         .changed();
     if changed || mode_changed {
@@ -252,7 +256,7 @@ pub(crate) fn keybinds(ui: &mut Ui, app: &mut App) {
         ("Удерживать для разговора", &mut bindings.talk),
         ("Включить или выключить камеру", &mut bindings.camera),
         ("Начать или остановить демонстрацию", &mut bindings.share),
-        ("Отключиться от звонка", &mut bindings.disconnect),
+        (t("voice.mobileCall.disconnect"), &mut bindings.disconnect),
     ] {
         ui.label(label);
         ui.add_enabled(

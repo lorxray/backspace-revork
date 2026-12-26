@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use crate::{
     App, Update,
     api::{ApiError, read_json},
@@ -101,13 +102,13 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         return;
     }
     let Some((original, settings)) = &mut state.form else {
-        if state.error.is_none() || ui.button("Повторить").clicked() {
+        if state.error.is_none() || ui.button(t("common.actions.retry")).clicked() {
             request(app, None);
         }
         return;
     };
     card(ui, |ui| {
-        ui.label(RichText::new("Общие").font(semibold(15.0)));
+        ui.label(RichText::new(t("admin.general.title")).font(semibold(15.0)));
         ui.label("Название сервера");
         ui.add(
             egui::TextEdit::singleline(&mut settings.instance_name)
@@ -137,7 +138,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         );
     });
     card(ui, |ui| {
-        ui.label(RichText::new("Регистрация").font(semibold(15.0)));
+        ui.label(RichText::new(t("admin.registration.title")).font(semibold(15.0)));
         ui_style::toggle(ui, "Открытая регистрация", &mut settings.registration_open);
         ui_style::toggle(
             ui,
@@ -146,7 +147,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         );
     });
     card(ui, |ui| {
-        ui.label(RichText::new("Федерация").font(semibold(15.0)));
+        ui.label(RichText::new(t("admin.mobile.sections.federation")).font(semibold(15.0)));
         ui_style::toggle(
             ui,
             "Ретрансляция сообщений",
@@ -175,7 +176,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         ui.horizontal_wrapped(|ui| {
             if ui_style::primary(
                 ui,
-                "Сохранить изменения",
+                t("admin.invites.editModal.submit"),
                 !settings.instance_name.trim().is_empty(),
             )
             .clicked()
@@ -191,9 +192,9 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         }
     } else {
         if state.saved {
-            ui.colored_label(ONLINE, "Настройки сохранены");
+            ui.colored_label(ONLINE, t("common.states.settingsSaved"));
         }
-        if ui.button("Обновить").clicked() {
+        if ui.button(t("common.actions.refresh")).clicked() {
             state.form = None;
             request(app, None);
         }

@@ -451,6 +451,14 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
     }
 
+    pub(crate) fn close_desktop_window(&mut self, ctx: &egui::Context) {
+        if self.desktop.tray_available && self.preferences.desktop.close_to_tray {
+            self.hide_desktop_window(ctx);
+        } else {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
     fn hide_desktop_window(&mut self, ctx: &egui::Context) {
         self.desktop.hidden = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));

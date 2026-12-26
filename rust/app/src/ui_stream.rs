@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -51,21 +52,21 @@ impl Zoom {
             ui.spacing_mut().item_spacing.x = 3.;
             if ui
                 .add_enabled(self.scale > 1., Button::new("−"))
-                .on_hover_text("Уменьшить")
+                .on_hover_text(t("native.zoomOut"))
                 .clicked()
             {
                 self.set(self.scale - 0.25, Vec2::ZERO);
             }
             if ui
                 .button(format!("{:.0}%", self.scale * 100.))
-                .on_hover_text("Сбросить масштаб")
+                .on_hover_text(t("native.zoomReset"))
                 .clicked()
             {
                 *self = Self::default();
             }
             if ui
                 .add_enabled(self.scale < 4., Button::new("+"))
-                .on_hover_text("Увеличить")
+                .on_hover_text(t("native.zoomIn"))
                 .clicked()
             {
                 self.set(self.scale + 0.25, Vec2::ZERO);
@@ -95,9 +96,9 @@ pub(crate) fn full(ui: &mut Ui, app: &mut App) {
     let name = offer
         .map_or(
             if stream {
-                "Трансляция"
+                t("spaces.permissions.names.stream")
             } else {
-                "Камера"
+                t("settings.voice.video.camera.label")
             },
             |offer| &offer.name,
         )
@@ -106,25 +107,28 @@ pub(crate) fn full(ui: &mut Ui, app: &mut App) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(name).font(semibold(14.0)).color(TEXT));
         if ui
-            .button("К участникам")
-            .on_hover_text("Прекратить просмотр")
+            .button(t("native.toCall"))
+            .on_hover_text(t("voice.stream.stopWatching"))
             .clicked()
         {
             app.watch_video(None);
             return;
         }
         let label = if app.stream_viewer.fullscreen {
-            "Выйти из полноэкранного режима"
+            t("voice.controls.exitFullscreen")
         } else {
-            "На весь экран"
+            t("voice.controls.fullscreen")
         };
         if ui.button(label).clicked() {
             app.set_stream_fullscreen(!app.stream_viewer.fullscreen);
         }
         app.stream_viewer.zoom.controls(ui);
         if stream {
-            ui.toggle_value(&mut app.stream_viewer.playback.mute_stream, "Без звука")
-                .on_hover_text("Отключить звук этой трансляции");
+            ui.toggle_value(
+                &mut app.stream_viewer.playback.mute_stream,
+                t("native.silent"),
+            )
+            .on_hover_text(t("voice.stream.mute"));
         }
         if quality_selectable {
             ComboBox::from_id_salt("stream-max-quality")
@@ -139,7 +143,7 @@ pub(crate) fn full(ui: &mut Ui, app: &mut App) {
                     }
                 })
                 .response
-                .on_hover_text("Максимальное качество трансляции");
+                .on_hover_text(t("voice.viewerQuality.title"));
         }
     });
     if app.watched_video.is_some() {
@@ -152,9 +156,9 @@ pub(crate) fn full(ui: &mut Ui, app: &mut App) {
 
 fn quality_label(quality: VideoQuality) -> &'static str {
     match quality {
-        VideoQuality::High => "Высокое",
-        VideoQuality::Medium => "Среднее",
-        VideoQuality::Low => "Низкое",
+        VideoQuality::High => t("native.high"),
+        VideoQuality::Medium => t("voice.viewerQuality.medium"),
+        VideoQuality::Low => t("native.low"),
     }
 }
 
@@ -174,7 +178,10 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
         .video_offers
         .iter()
         .find(|offer| &offer.target == target)
-        .map_or_else(|| "Трансляция".to_owned(), |offer| offer.name.clone());
+        .map_or_else(
+            || t("spaces.permissions.names.stream").to_owned(),
+            |offer| offer.name.clone(),
+        );
     Area::new(Id::new("backspace-stream-mini"))
         .order(Order::Foreground)
         .default_pos(bounds.right_bottom() - offset)
@@ -191,10 +198,10 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
                     ui.horizontal(|ui| {
                         if ui
                             .add(Button::new("↗").min_size(vec2(24.0, 25.0)))
-                            .on_hover_text("Открыть трансляцию")
+                            .on_hover_text(t("voice.stream.watch"))
                             .clicked()
                         {
-                            app.explore.open = false;
+                            app.home = crate::navigation::Home::Friends;
                             app.viewing_voice = true;
                         }
                         if ui
@@ -203,9 +210,9 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
                                     .min_size(vec2(24.0, 25.0)),
                             )
                             .on_hover_text(if collapsed {
-                                "Показать мини-плеер"
+                                t("native.showMini")
                             } else {
-                                "Свернуть мини-плеер"
+                                t("native.hideMini")
                             })
                             .clicked()
                         {
@@ -213,7 +220,7 @@ pub(crate) fn mini(ctx: &egui::Context, app: &mut App, bounds: Rect) {
                         }
                         if ui
                             .add(Button::new("×").min_size(vec2(24.0, 25.0)))
-                            .on_hover_text("Прекратить просмотр")
+                            .on_hover_text(t("voice.stream.stopWatching"))
                             .clicked()
                         {
                             app.watch_video(None);
@@ -296,20 +303,20 @@ fn picture(ui: &mut Ui, app: &mut App, size: Vec2, mini: bool) {
         .as_ref()
         .is_some_and(|view| view.receiver.is_finished())
     {
-        "Видеопоток завершён"
+        t("native.videoEnded")
     } else if elapsed < deadline {
         ui.ctx().request_repaint_after(deadline - elapsed);
-        "Ожидаем видеопоток…"
+        t("native.videoWaiting")
     } else if app
         .video_offers
         .iter()
         .any(|offer| Some(&offer.target) == app.watched_video.as_ref())
     {
-        "Видеопоток пока не поступил"
+        t("native.noVideo")
     } else if mini {
-        "Источник недоступен"
+        t("native.noSource")
     } else {
-        "Источник трансляции сейчас недоступен"
+        t("native.streamUnavailable")
     };
     painter.text(
         rect.center(),

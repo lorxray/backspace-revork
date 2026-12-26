@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::collections::BTreeSet;
 
 use eframe::egui::{self, RichText, ScrollArea, TextEdit, Ui};
@@ -314,9 +315,9 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
             ui.set_width((ctx.content_rect().width() - 64.0).clamp(210.0, 490.0));
             ui.label(
                 RichText::new(if create {
-                    "Новый групповой диалог"
+                    t("native.newGroup")
                 } else {
-                    "Управление группой"
+                    t("native.manageGroup")
                 })
                 .font(semibold(18.0)),
             );
@@ -330,10 +331,15 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
             if let Some((prompt, _)) = &state.confirmation {
                 ui.label(*prompt);
                 ui.horizontal(|ui| {
-                    if ui.button("Назад").clicked() {
+                    if ui.button(t("common.navigation.back")).clicked() {
                         state.confirmation = None;
                     }
-                    if ui_style::primary(ui, "Подтвердить", state.confirmation.is_some()).clicked()
+                    if ui_style::primary(
+                        ui,
+                        t("common.actions.confirm"),
+                        state.confirmation.is_some(),
+                    )
+                    .clicked()
                     {
                         next = state.confirmation.take().map(|(_, action)| action);
                     }
@@ -357,7 +363,7 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
             } else {
                 ui.label("Диалог недоступен.");
             }
-            close = ui.button("Закрыть").clicked();
+            close = ui.button(t("common.actions.close")).clicked();
         });
     if !state.busy && (close || modal.should_close()) {
         state.dialog = None;
@@ -380,7 +386,7 @@ fn manage(
     if owner {
         ui.add(
             TextEdit::singleline(&mut state.name)
-                .hint_text("Название группы")
+                .hint_text(t("dm.groupSettings.nameLabel"))
                 .char_limit(64)
                 .desired_width(f32::INFINITY),
         );
@@ -408,11 +414,11 @@ fn manage(
                     ui.horizontal(|ui| {
                         ui.add(egui::Label::new(display_name(member)).truncate());
                         if dialog.owner_id.as_ref() == Some(&member.id) {
-                            ui.label(RichText::new("Владелец").color(SECONDARY));
+                            ui.label(RichText::new(t("dm.roster.owner")).color(SECONDARY));
                         }
                         if owner && member.id != viewer {
                             ui.menu_button("⋯", |ui| {
-                                if ui.button("Удалить из группы").clicked() {
+                                if ui.button(t("dm.memberRow.removeFromGroup")).clicked() {
                                     state.confirmation = Some((
                                         "Удалить участника из группы?",
                                         Action::Kick {
@@ -422,8 +428,7 @@ fn manage(
                                     ));
                                     ui.close();
                                 }
-                                if ui.button("Передать права владельца").clicked()
-                                {
+                                if ui.button(t("dm.memberRow.transferOwnership")).clicked() {
                                     state.confirmation = Some((
                                         "Передать права владельца этому участнику?",
                                         Action::Transfer {
@@ -450,7 +455,7 @@ fn manage(
         });
     }
     if ui
-        .button(RichText::new("Покинуть группу").color(DANGER))
+        .button(RichText::new(t("dm.leave.title")).color(DANGER))
         .clicked()
     {
         state.confirmation = Some((

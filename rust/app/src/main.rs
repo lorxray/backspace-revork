@@ -42,6 +42,7 @@ mod explore;
 mod federation;
 mod gifs;
 mod group_dm;
+mod i18n;
 mod instance;
 #[cfg(test)]
 mod media_smoke;
@@ -51,7 +52,9 @@ mod moderation;
 mod navigation;
 mod notifications;
 mod password;
+mod people;
 mod profile;
+mod project;
 mod remote_video;
 mod screen_capture;
 mod screen_share;
@@ -70,10 +73,13 @@ mod ui;
 mod ui_assets;
 mod ui_audio_devices;
 mod ui_chat;
+mod ui_chrome;
 mod ui_friends;
 mod ui_gifs;
 mod ui_login;
 mod ui_navigation;
+#[cfg(test)]
+mod ui_preview;
 mod ui_roster;
 mod ui_settings;
 mod ui_share;
@@ -105,6 +111,7 @@ pub(crate) enum ChatKind {
 
 enum Update {
     Instance(Result<instance::Settings, ApiError>),
+    ProjectInfo(Result<api::InstanceInfo, ApiError>),
     Explore(explore::Update),
     ProfileImage(Result<Option<(bool, String)>, String>),
     PasswordChanged(Result<password::Changed, ApiError>),
@@ -151,6 +158,7 @@ enum Update {
     SpaceDiscovery(String, Result<space_actions::settings::Flags, ApiError>),
     Direct(direct::Update),
     Social(Result<social::List, ApiError>),
+    People(people::Results),
     SocialChanged {
         sent: bool,
         result: Result<(), ApiError>,
@@ -255,6 +263,8 @@ pub(crate) struct App {
     profile: profile::Profile,
     instance: instance::State,
     explore: explore::State,
+    home: navigation::Home,
+    project: project::State,
     privacy_pending: bool,
     pub(crate) preferences: profile::Preferences,
     pub(crate) settings_page: Option<ui_settings::Page>,
@@ -378,6 +388,7 @@ impl App {
         ui::configure(ctx);
         let profile = profile::Profile::current();
         let preferences = profile.preferences();
+        preferences.language.activate();
         ctx.set_zoom_factor(f32::from(preferences.zoom) / 100.0);
         let server = profile.address();
         let audio = preferences.audio.clone();
@@ -386,6 +397,8 @@ impl App {
             profile,
             instance: instance::State::default(),
             explore: explore::State::default(),
+            home: Default::default(),
+            project: Default::default(),
             privacy_pending: false,
             preferences,
             settings_page: None,
@@ -652,6 +665,8 @@ impl App {
         self.privacy_pending = false;
         self.instance = instance::State::default();
         self.explore = explore::State::default();
+        self.home = Default::default();
+        self.project = Default::default();
         self.chat_search = None;
         self.chat_media = chat_media::State::default();
         self.navigation = Default::default();
@@ -742,7 +757,7 @@ impl App {
 
     pub(crate) fn join_voice(&mut self, channel: String) {
         if self.voice_channel.as_deref() == Some(&channel) {
-            self.explore.open = false;
+            self.home = navigation::Home::Friends;
             self.viewing_voice = true;
             return;
         }
@@ -791,7 +806,7 @@ impl App {
         if self.viewing_voice {
             self.stream_viewer.minimized = false;
         }
-        self.explore.open = false;
+        self.home = navigation::Home::Friends;
         self.viewing_voice = false;
         self.set_stream_fullscreen(false);
     }
@@ -816,7 +831,7 @@ impl App {
             .find(|item| item.id == channel)
             .map(|item| item.name.clone());
         self.voice_channel = Some(channel.clone());
-        self.explore.open = false;
+        self.home = navigation::Home::Friends;
         self.viewing_voice = true;
         let target = if let Some(grant) = grant {
             voice_control::Target::Granted(grant)
@@ -1293,7 +1308,7 @@ impl App {
         if self.voice_chat_visible() {
             self.voice_chat_open = false;
         } else {
-            self.explore.open = false;
+            self.home = navigation::Home::Friends;
             self.viewing_voice = true;
             self.voice_chat_open = true;
             self.select_chat(channel, kind);
@@ -1310,13 +1325,13 @@ impl App {
             && self.voice_is_space() == (self.chat_kind == ChatKind::Channel)
     }
 
-    pub(crate) fn camera_button(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn camera_button(&mut self, ui: &mut egui::Ui, circle: Option<f32>) {
         let active = self.camera.is_broadcasting();
         let room = self
             .media_room
             .as_deref()
             .filter(|_| self.voice_socket_ready() && !self.permission_muted);
-        self.camera.button(ui, self.runtime.handle(), room);
+        self.camera.button(ui, self.runtime.handle(), room, circle);
         if active != self.camera.is_broadcasting() {
             self.sync_voice();
         }
@@ -2412,8 +2427,10 @@ impl App {
             Update::Direct(update) => self.apply_direct_update(update),
             Update::GroupDm(update) => self.apply_group_dm(update),
             Update::Social(result) => self.apply_social(result),
+            Update::People(result) => self.direct.social.people.apply(result),
             Update::SocialChanged { sent, result } => self.apply_social_change(sent, result),
             Update::Instance(result) => self.instance.apply(result),
+            Update::ProjectInfo(result) => self.apply_project_info(result),
             Update::Explore(update) => self.apply_explore(update),
             Update::PasswordChanged(result) => self.password_changed(result),
             Update::ProfileImage(result) => self.apply_profile_image(result),
@@ -2446,6 +2463,7 @@ impl App {
                             }
                         });
                         self.session = Some(session);
+                        self.load_project_info();
                         self.registering = false;
                         zeroize::Zeroize::zeroize(&mut self.registration_invite);
                         self.reconnect();
@@ -2671,6 +2689,7 @@ impl eframe::App for App {
         if !self.desktop_tick(ctx) {
             return;
         }
+        self.preferences.language.activate();
         self.zoom_shortcuts(ctx);
         for _ in 0..128 {
             let Ok(Envelope { session, update }) = self.rx.try_recv() else {
@@ -2773,6 +2792,7 @@ fn main() -> eframe::Result<()> {
     .ok();
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1200.0, 800.0])
+        .with_decorations(false)
         .with_min_inner_size([640.0, 420.0])
         .with_visible(!launch.hidden);
     if let Some(icon) = icon {

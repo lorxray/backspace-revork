@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use crate::{
     App, Update,
     api::{ApiError, read_json},
@@ -69,9 +70,15 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         }
         let masked = !form.visible;
         for (title, field) in [
-            ("Текущий пароль", &mut form.current),
-            ("Новый пароль", &mut form.new),
-            ("Подтвердите новый пароль", &mut form.repeat),
+            (
+                t("settings.account.password.current.label"),
+                &mut form.current,
+            ),
+            (t("settings.account.password.new.label"), &mut form.new),
+            (
+                t("settings.account.password.confirm.label"),
+                &mut form.repeat,
+            ),
         ] {
             ui.label(RichText::new(title).size(12.).color(crate::ui::SECONDARY));
             if ui
@@ -94,9 +101,10 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
         } else if let Some(error) = &form.error {
             ui.colored_label(DANGER, error);
         } else if form.saved {
-            ui.colored_label(ONLINE, "Пароль изменён");
+            ui.colored_label(ONLINE, t("settings.account.password.changed"));
         }
-        submit = ui_style::primary(ui, "Изменить пароль", form.valid()).clicked();
+        submit =
+            ui_style::primary(ui, t("settings.account.password.submit"), form.valid()).clicked();
     });
     if submit {
         app.change_password();

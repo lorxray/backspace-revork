@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::{collections::BTreeMap, sync::Arc};
 
 use eframe::egui;
@@ -1220,7 +1221,7 @@ pub(crate) fn show(ctx: &egui::Context, app: &mut App) {
         return;
     }
     let mut open = true;
-    egui::Window::new("Подключённые серверы")
+    egui::Window::new(t("federation.connections.title"))
         .open(&mut open)
         .resizable(true)
         .default_width(430.0)
@@ -1239,7 +1240,7 @@ pub(crate) fn clear_password(app: &mut App) {
 
 pub(crate) fn connections(ui: &mut egui::Ui, app: &mut App) {
     if let Some(session) = &app.session {
-        ui.label(egui::RichText::new("Домашний сервер").strong());
+        ui.label(egui::RichText::new(t("federation.connections.home.title")).strong());
         ui.label(session.origin.as_str());
         ui.separator();
     }
@@ -1271,14 +1272,17 @@ pub(crate) fn connections(ui: &mut egui::Ui, app: &mut App) {
                             } else {
                                 "Соединение…"
                             });
-                            if ui.button("Отключить").clicked() {
+                            if ui.button(t("voice.moderation.disconnect")).clicked() {
                                 action = Some(Action::Disconnect(origin.clone()));
                             }
                         } else if peer.token.is_some() && ui.button("Подключить").clicked()
                         {
                             action = Some(Action::Resume(origin.clone()));
                         }
-                        if peer.session.is_none() && ui.button("Войти заново").clicked()
+                        if peer.session.is_none()
+                            && ui
+                                .button(t("federation.connections.row.reauthenticate"))
+                                .clicked()
                         {
                             action = Some(Action::Form(origin.clone()));
                         }
@@ -1299,7 +1303,10 @@ pub(crate) fn connections(ui: &mut egui::Ui, app: &mut App) {
             state.password.zeroize();
         }
         if state.explicit_login {
-            ui.add(egui::TextEdit::singleline(&mut state.username).hint_text("Имя пользователя"));
+            ui.add(
+                egui::TextEdit::singleline(&mut state.username)
+                    .hint_text(t("common.labels.username")),
+            );
         }
         ui.add(
             egui::TextEdit::singleline(&mut state.password)
@@ -1425,6 +1432,7 @@ mod tests {
             Some(home_actor.user.id.as_str())
         );
         assert_ne!(peer.token, home_actor.token);
+        crate::people::check_discovery(&mut home, remote.session.as_ref().unwrap());
         let issued = home
             .runtime
             .block_on(home.api.federation_credential(&home_actor, &target, false))

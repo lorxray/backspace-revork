@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use chrono::{DateTime, Datelike, Local, NaiveDate, TimeZone};
 use eframe::egui::{
     Align, Align2, Button, Color32, Event, FontId, Frame, Key, KeyboardShortcut, Label, Layout,
@@ -56,11 +57,11 @@ fn is_voice_chat(app: &App) -> bool {
 
 pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     let title = current_title(app).unwrap_or_else(|| match app.chat_kind {
-        ChatKind::Channel => "Сообщения".into(),
-        ChatKind::Direct => "Личные сообщения".into(),
+        ChatKind::Channel => t("dm.list.title").into(),
+        ChatKind::Direct => t("chat.list.welcome.dm.fallbackName").into(),
     });
     let width = ui.available_width();
-    let show_members = can_show_members(ui.ctx())
+    let show_members = can_show_members(ui.ctx(), app)
         && (app.chat_kind == ChatKind::Direct || app.selected_space.is_some());
     let channel = app.selected_channel.clone();
     let direct = app.chat_kind == ChatKind::Direct;
@@ -101,15 +102,15 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
         if width > 300.0 {
             crate::attachments::indicator(&mut actions, app);
         }
-        if ui_style::icon_button(
+        let find = ui_style::icon_button(
             &mut actions,
             Icon::Search,
-            "Поиск по сообщениям (Ctrl+F)",
+            t("native.search"),
             [32.0, 32.0],
             true,
-        )
-        .clicked()
-        {
+        );
+        crate::chat_search::anchor(ui.ctx(), find.rect);
+        if find.clicked() {
             app.open_chat_search();
         }
         if !direct {
@@ -119,7 +120,7 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
             let response = ui_style::icon_button(
                 &mut actions,
                 if muted { Icon::MutedBell } else { Icon::Bell },
-                "Настройки уведомлений",
+                t("spaces.main.notificationSettings"),
                 [32.0, 32.0],
                 true,
             );
@@ -141,7 +142,7 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 && ui_style::icon_button(
                     &mut actions,
                     Icon::More,
-                    "Управление группой",
+                    t("native.manageGroup"),
                     [32.0, 32.0],
                     true,
                 )
@@ -166,11 +167,11 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
     }
     if !app.chat_socket_ready() {
         let response = actions.small_button(if actions.available_width() > 200.0 {
-            "Переподключить"
+            t("common.actions.retry")
         } else {
             "↻"
         });
-        if response.on_hover_text("Нет соединения").clicked() {
+        if response.on_hover_text(t("native.disconnected")).clicked() {
             app.reconnect();
         }
     }
@@ -253,11 +254,18 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                     ui.set_width((ui.ctx().content_rect().width() - 60.0).min(476.0));
                     ui.horizontal(|ui| {
                         ui.label(
-                            RichText::new(format!("Тема канала #{title}")).font(semibold(17.0)),
+                            RichText::new(format!("{} #{title}", t("native.channelTopic")))
+                                .font(semibold(17.0)),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui_style::icon_button(ui, Icon::Close, "Закрыть", [28.0, 28.0], true)
-                                .clicked()
+                            if ui_style::icon_button(
+                                ui,
+                                Icon::Close,
+                                t("common.actions.close"),
+                                [28.0, 28.0],
+                                true,
+                            )
+                            .clicked()
                             {
                                 ui.close();
                             }
@@ -283,7 +291,12 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
 pub(crate) fn members_button(ui: &mut Ui, open: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
     response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::Checkbox, true, open, "Список участников")
+        WidgetInfo::selected(
+            WidgetType::Checkbox,
+            true,
+            open,
+            t("common.chrome.toggleMemberList"),
+        )
     });
     let hovered = response.hovered() || response.has_focus();
     let painter = ui.painter();
@@ -320,11 +333,7 @@ pub(crate) fn members_button(ui: &mut Ui, open: bool) -> bool {
         );
     }
     response
-        .on_hover_text(if open {
-            "Скрыть список участников"
-        } else {
-            "Показать список участников"
-        })
+        .on_hover_text(t("common.chrome.toggleMemberList"))
         .clicked()
 }
 
@@ -339,15 +348,21 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
     }
     let completed_mention = crate::chat_mentions::complete(ui, app, edit_id);
     let hint = match (app.chat_kind, current_title(app)) {
-        (ChatKind::Channel, Some(name)) if is_voice_chat(app) => format!("Написать в {name}"),
-        (ChatKind::Channel, Some(name)) => format!("Написать в #{name}"),
+        (ChatKind::Channel, Some(name)) if is_voice_chat(app) => {
+            crate::i18n::t("native.compose").replace("{{name}}", &name)
+        }
+        (ChatKind::Channel, Some(name)) => {
+            crate::i18n::t("chat.composer.placeholder.channel").replace("{{name}}", &name)
+        }
         (ChatKind::Direct, Some(name))
             if current_direct(app).is_some_and(|(dm, _)| dm.owner_id.is_some()) =>
         {
-            format!("Написать в {name}")
+            crate::i18n::t("native.compose").replace("{{name}}", &name)
         }
-        (ChatKind::Direct, Some(name)) => format!("Написать @{name}"),
-        _ => "Сообщение".into(),
+        (ChatKind::Direct, Some(name)) => {
+            crate::i18n::t("chat.composer.placeholder.dm").replace("{{name}}", &name)
+        }
+        _ => t("native.message").into(),
     };
     crate::attachments::stage(ui, app);
     app.show_typing(ui);
@@ -393,14 +408,13 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                 let attachments = ui_style::icon_button(
                     ui,
                     Icon::Add,
-                    "Прикрепить файлы · ПКМ — вставить из буфера",
+                    t("native.attachment"),
                     [32.0, 32.0],
                     app.can_attach_files(),
                 );
                 add_attachment = attachments.clicked();
                 attachments.context_menu(|ui| {
-                    if ui.button("Вставить файл или изображение").clicked()
-                    {
+                    if ui.button(t("native.paste")).clicked() {
                         paste_attachment = true;
                         ui.close();
                     }
@@ -435,20 +449,20 @@ pub(crate) fn composer(ui: &mut Ui, app: &mut App) {
                                 .frame(false)
                                 .min_size(vec2(32.0, 32.0)),
                         )
-                        .on_hover_text("Найти и отправить GIF")
+                        .on_hover_text(t("chat.composer.gifPicker"))
                         .clicked();
                 }
                 let media = ui_style::icon_button(
                     ui,
                     Icon::Smile,
-                    "Эмодзи и стикеры",
+                    t("native.emotes"),
                     [32.0, 32.0],
                     !app.sending,
                 );
                 open_media = media.clicked();
                 if !gif {
                     media.context_menu(|ui| {
-                        if ui.button("Отправить GIF по ссылке").clicked() {
+                        if ui.button(t("native.gifLink")).clicked() {
                             open_gif = true;
                             ui.close();
                         }
@@ -491,8 +505,9 @@ fn send_button(ui: &mut Ui, enabled: bool) -> bool {
             Sense::hover()
         },
     );
-    response
-        .widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, "Отправить сообщение"));
+    response.widget_info(|| {
+        WidgetInfo::labeled(WidgetType::Button, enabled, t("chat.composer.sendMessage"))
+    });
     let fill = if !enabled {
         Color32::from_rgb(72, 64, 137)
     } else if response.hovered() {
@@ -527,9 +542,9 @@ fn send_button(ui: &mut Ui, enabled: bool) -> bool {
     }
     response
         .on_hover_text(if enabled {
-            "Отправить"
+            t("chat.composer.send")
         } else {
-            "Отправка…"
+            t("chat.invite.sendingRequest")
         })
         .clicked()
 }
@@ -537,13 +552,15 @@ fn send_button(ui: &mut Ui, enabled: bool) -> bool {
 pub(crate) fn history(ui: &mut Ui, app: &mut App) {
     let Some(channel) = &app.selected_channel else {
         match app.chat_kind {
-            ChatKind::Channel => empty_state(ui, "Выберите канал", app.loading_channels),
-            ChatKind::Direct => empty_state(ui, "Выберите диалог", app.direct.loading),
+            ChatKind::Channel => {
+                empty_state(ui, t("spaces.main.selectChannel"), app.loading_channels)
+            }
+            ChatKind::Direct => empty_state(ui, t("native.dm"), app.direct.loading),
         }
         return;
     };
     if app.loading_messages && app.messages.is_empty() {
-        empty_state(ui, "Загрузка сообщений", true);
+        empty_state(ui, t("chat.list.loading"), true);
         return;
     }
 
@@ -563,9 +580,9 @@ pub(crate) fn history(ui: &mut Ui, app: &mut App) {
                         .add_enabled(
                             !app.loading_messages,
                             Button::new(if app.loading_messages {
-                                "Загрузка предыдущих сообщений…"
+                                t("chat.list.loadingOlder")
                             } else {
-                                "Загрузить предыдущие"
+                                t("native.older")
                             }),
                         )
                         .clicked();
@@ -650,7 +667,7 @@ fn message_row(
                 .map(|m| (m, m.user_id == space.owner_id))
         });
     let author_name = member.map_or_else(
-        || author.map_or("Участник", display_name),
+        || author.map_or(t("native.member"), display_name),
         |(m, _)| m.name(),
     );
     let author_color = member.map_or(TITLE, |(m, owner)| m.chat_color(owner));
@@ -767,13 +784,13 @@ fn welcome(ui: &mut Ui, app: &App) {
                     }
                     ui.add_space(16.0);
                     ui.label(
-                        RichText::new("Добро пожаловать в канал!")
+                        RichText::new(t("chat.list.welcome.channel.title"))
                             .font(semibold(32.0))
                             .color(TITLE),
                     );
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Это начало беседы.")
+                        RichText::new(t("chat.list.welcome.channel.description"))
                             .size(16.0)
                             .color(SECONDARY),
                     );
@@ -796,9 +813,12 @@ fn welcome(ui: &mut Ui, app: &App) {
                     ui.label(RichText::new(&title).font(semibold(32.0)).color(TITLE));
                     ui.add_space(4.0);
                     let intro = if dialog.members.len() > 2 {
-                        "Это начало вашей групповой беседы.".into()
+                        t("chat.list.welcome.group.intro").into()
                     } else {
-                        format!("Это начало вашей переписки с @{title}.")
+                        crate::i18n::t("chat.list.welcome.dm.intro")
+                            .replace("<strong>", "")
+                            .replace("</strong>", "")
+                            .replace("{{name}}", &title)
                     };
                     ui.label(RichText::new(intro).size(14.0).color(SECONDARY));
                 }
@@ -835,10 +855,13 @@ fn message_timestamp(time: &DateTime<Local>, today: NaiveDate) -> String {
     let clock = time.format("%H:%M");
     let date = time.date_naive();
     if date == today {
-        format!("Сегодня, {clock}")
+        format!("{}, {clock}", crate::i18n::t("native.today"))
     } else if Some(date) == today.pred_opt() {
-        format!("Вчера, {clock}")
+        format!("{}, {clock}", crate::i18n::t("native.yesterday"))
     } else {
+        if !crate::i18n::is_russian() {
+            return time.format("%Y-%m-%d, %H:%M").to_string();
+        }
         let month = [
             "янв.",
             "февр.",
@@ -858,6 +881,9 @@ fn message_timestamp(time: &DateTime<Local>, today: NaiveDate) -> String {
 }
 
 fn full_date(date: NaiveDate) -> String {
+    if !crate::i18n::is_russian() {
+        return date.format("%Y-%m-%d").to_string();
+    }
     const WEEKDAYS: [&str; 7] = [
         "понедельник",
         "вторник",

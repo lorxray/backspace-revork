@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{
     Align, Align2, Color32, FontId, Frame, Layout, Margin, Rect, RichText, ScrollArea, Sense,
     Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
@@ -38,11 +39,11 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
             let (icon, _) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::hover());
             ui_navigation::voice_glyph(ui, icon.center());
             let status = if connected {
-                "Подключено"
+                t("federation.connections.status.connected")
             } else {
-                "Подключение…"
+                t("voice.status.connecting")
             };
-            let roster = space_call && can_show_members(ui.ctx()) && !app.voice_chat_visible();
+            let roster = space_call && can_show_members(ui.ctx(), app) && !app.voice_chat_visible();
             let actions_width = if roster { 100.0 } else { 60.0 };
             let wide = ui.available_width() >= 360.0;
             let remaining =
@@ -64,17 +65,23 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
                 }));
             }
             if connected && ui.available_width() - actions_width >= 28.0 {
-                let status = if ui.available_width() - actions_width >= 92.0 {
-                    format!("{count} в звонке")
+                let info = crate::i18n::count("spaces.main.voice.inCall", count);
+                let info_width = ui
+                    .painter()
+                    .layout_no_wrap(info.clone(), FontId::proportional(12.), SECONDARY)
+                    .size()
+                    .x;
+                let status = if ui.available_width() - actions_width >= info_width + 12.0 {
+                    info
                 } else {
                     count.to_string()
                 };
                 ui.label(RichText::new(status).size(12.0).color(SECONDARY))
-                    .on_hover_text("Участники звонка");
+                    .on_hover_text(t("native.callUsers"));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .selectable_label(app.voice_chat_visible(), "Чат")
+                    .selectable_label(app.voice_chat_visible(), t("voice.chatPanel.title"))
                     .clicked()
                 {
                     app.toggle_voice_chat();
@@ -89,20 +96,32 @@ pub(crate) fn header(ui: &mut Ui, app: &mut App) {
 }
 
 pub(crate) fn controls(ui: &mut Ui, app: &mut App) {
-    ui.add_space(3.0);
+    let width = ui.available_width();
+    let count = if width >= 330.0 {
+        8
+    } else if width >= 248.0 {
+        6
+    } else {
+        5
+    };
+    let gap = if width >= 402.0 { 6.0 } else { 3.0 };
+    let size = ((width - 22.0 - gap * (count - 1) as f32) / count as f32).clamp(26.0, 40.0);
+    let total = size * count as f32 + gap * (count - 1) as f32 + 22.0;
+    ui.add_space(5.0);
     ui.horizontal(|ui| {
-        ui.add_space((ui.available_width() - 210.0).max(0.0) * 0.5);
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_space((width - total).max(0.0) * 0.5);
         Frame::NONE
-            .fill(Color32::from_rgb(21, 21, 28))
+            .fill(Color32::from_rgb(18, 18, 25))
             .stroke(Stroke::new(1.0_f32, BORDER))
-            .corner_radius(20)
-            .inner_margin(Margin::symmetric(10, 5))
+            .corner_radius(30)
+            .inner_margin(Margin::symmetric(10, 8))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui_navigation::call_controls(ui, app);
+                ui.spacing_mut().item_spacing.x = gap;
+                ui_navigation::call_controls(ui, app, size, count);
             });
     });
-    ui.add_space(10.0);
+    ui.add_space(18.0);
 }
 
 struct Participant {
@@ -151,7 +170,7 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() * 0.34).max(12.0));
             ui.spinner();
-            ui.label(RichText::new("Подключение к звонку…").color(SECONDARY));
+            ui.label(RichText::new(t("native.joining")).color(SECONDARY));
         });
         return;
     };
@@ -162,7 +181,7 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
         user.delivered_by = Some(session.origin.clone());
         people.push(Participant {
             id: user.id.clone(),
-            name: format!("{} (вы)", display_name(&user)),
+            name: format!("{} {}", display_name(&user), t("voice.badges.you")),
             account: Some(user),
             speaking: app.microphone_speaking(),
             muted: app.voice_muted,
@@ -183,7 +202,7 @@ pub(crate) fn participants(ui: &mut Ui, app: &mut App) {
                 let name = participant.name();
                 if name.is_empty() {
                     if fallback.is_empty() {
-                        "Участник".into()
+                        t("native.member").into()
                     } else {
                         fallback.to_owned()
                     }
@@ -280,7 +299,7 @@ fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<Vide
             eframe::egui::WidgetInfo::labeled(
                 eframe::egui::WidgetType::Button,
                 true,
-                format!("Смотреть стрим · {}", person.name),
+                format!("{} · {}", t("voice.stream.watch"), person.name),
             )
         });
         let callout =
@@ -298,9 +317,9 @@ fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<Vide
             callout.center(),
             Align2::CENTER_CENTER,
             if callout.width() < 110.0 {
-                "Смотреть"
+                t("voice.stream.watchShort")
             } else {
-                "Смотреть стрим"
+                t("native.watch")
             },
             semibold(13.0),
             TEXT,
@@ -345,12 +364,16 @@ fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<Vide
             ui.painter().text(
                 bounds.center(),
                 Align2::CENTER_CENTER,
-                "Камера",
+                t("voice.connectionInfo.source.camera"),
                 semibold(11.0),
                 TEXT,
             );
             camera_button.widget_info(|| {
-                eframe::egui::WidgetInfo::labeled(eframe::egui::WidgetType::Button, true, "Камера")
+                eframe::egui::WidgetInfo::labeled(
+                    eframe::egui::WidgetType::Button,
+                    true,
+                    t("voice.connectionInfo.source.camera"),
+                )
             });
             if camera_button.clicked() {
                 return Some(camera.clone());
@@ -406,9 +429,9 @@ fn tile(ui: &mut Ui, app: &App, person: &Participant, width: f32) -> Option<Vide
         );
         for offer in &person.offers {
             let name = if offer.source == TrackSource::Camera {
-                "Камера"
+                t("voice.connectionInfo.source.camera")
             } else {
-                "Экран"
+                t("voice.connectionInfo.source.screen")
             };
             if tools
                 .small_button(RichText::new(name).font(FontId::proportional(11.0)))

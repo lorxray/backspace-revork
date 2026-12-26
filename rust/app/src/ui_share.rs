@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::time::Duration;
 
 use eframe::egui::{
@@ -250,9 +251,13 @@ fn dialog(
                 ui.add_space(2.0);
                 ui.add(
                     egui::Label::new(
-                        RichText::new(format!("Готово к запуску  ·  {}", setup.label(source)))
-                            .font(semibold(13.0))
-                            .color(ONLINE),
+                        RichText::new(format!(
+                            "{}  ·  {}",
+                            t("native.readyToStart"),
+                            setup.label(source)
+                        ))
+                        .font(semibold(13.0))
+                        .color(ONLINE),
                     )
                     .truncate(),
                 );
@@ -263,22 +268,22 @@ fn dialog(
                 Layout::right_to_left(Align::Center),
                 |ui| {
                     let start = if setup.replacing {
-                        "Сменить источник"
+                        t("voice.screenPicker.replaceTitle")
                     } else {
-                        "Начать трансляцию"
+                        t("voice.screenPicker.start")
                     };
                     if ui_style::primary(ui, start, setup.selected.is_some()).clicked() {
                         action = Action::Start;
                     }
-                    if ui_style::tab(ui, "Отмена", false).clicked() {
+                    if ui_style::tab(ui, t("common.actions.cancel"), false).clicked() {
                         action = Action::Close;
                     }
                     let label = if setup.replacing {
-                        "Звук"
+                        t("native.shareSound")
                     } else if width < 465.0 {
-                        "Настройки"
+                        t("common.labels.settings")
                     } else {
-                        "Настройки трансляции"
+                        t("voice.streamSettings.title")
                     };
                     if ui_style::tab(ui, label, setup.settings).clicked() {
                         setup.settings = !setup.settings;
@@ -332,7 +337,14 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
         vec2(width, 30.0),
         Layout::right_to_left(Align::Center),
         |ui| {
-            if ui_style::icon_button(ui, Icon::Close, "Закрыть", [27.0, 27.0], true).clicked()
+            if ui_style::icon_button(
+                ui,
+                Icon::Close,
+                t("common.actions.close"),
+                [27.0, 27.0],
+                true,
+            )
+            .clicked()
             {
                 action = Action::Close;
             }
@@ -341,9 +353,9 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
                 rect.left_center(),
                 Align2::LEFT_CENTER,
                 if setup.replacing {
-                    "Сменить источник"
+                    t("voice.screenPicker.replaceTitle")
                 } else {
-                    "Демонстрация экрана"
+                    t("voice.controls.shareScreen")
                 },
                 semibold(22.0),
                 TEXT,
@@ -351,9 +363,9 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
         },
     );
     let hint = if setup.replacing {
-        "Текущий источник останется виден, пока новый готовится."
+        t("native.sourceChanging")
     } else {
-        "Выберите, что показать, настройте качество и начните."
+        t("voice.screenPicker.subtitle")
     };
     ui.add(egui::Label::new(RichText::new(hint).color(SECONDARY)).truncate());
     ui.allocate_ui_with_layout(
@@ -362,21 +374,29 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
         |ui| {
             if pill(
                 ui,
-                &format!("Экраны  {}", setup.monitors.len()),
+                &format!(
+                    "{}  {}",
+                    t("voice.screenPicker.tabs.screens"),
+                    setup.monitors.len()
+                ),
                 !setup.windows_tab,
             ) {
                 setup.windows_tab = false;
             }
             if pill(
                 ui,
-                &format!("Окна  {}", setup.windows.len()),
+                &format!(
+                    "{}  {}",
+                    t("voice.screenPicker.tabs.windows"),
+                    setup.windows.len()
+                ),
                 setup.windows_tab,
             ) {
                 setup.windows_tab = true;
             }
             if setup.windows_tab {
                 let windows_label = if width >= 580.0 {
-                    "Выбор Windows"
+                    t("native.windowsPicker")
                 } else {
                     "Windows…"
                 };
@@ -385,7 +405,7 @@ fn heading(ui: &mut Ui, setup: &mut Setup) -> Action {
                 .clamp(62.0, 240.0);
                 ui.add(
                     TextEdit::singleline(&mut setup.query)
-                        .hint_text("Поиск окон…")
+                        .hint_text(t("voice.screenPicker.searchWindows"))
                         .desired_width(search_width),
                 );
                 if ui_style::tab(ui, windows_label, false).clicked() {
@@ -438,7 +458,7 @@ fn sources(ui: &mut Ui, setup: &Setup, height: f32) -> Option<Source> {
                         });
                     }
                     if entries.is_empty() {
-                        ui.label(RichText::new("Нет доступных источников").color(SECONDARY));
+                        ui.label(RichText::new(t("native.noSources")).color(SECONDARY));
                     }
                     chosen
                 })
@@ -466,13 +486,13 @@ fn source_card(ui: &mut Ui, setup: &Setup, source: Source, width: f32) -> bool {
                 .paint_at(ui, Rect::from_center_size(picture.center(), size * factor));
         } else {
             let message = if picked && setup.preview.is_some() {
-                "Загрузка предпросмотра…"
+                t("native.previewLoading")
             } else if picked {
-                "Предпросмотр недоступен"
+                t("native.previewMissing")
             } else if matches!(source, Source::Window(_)) {
-                "Окно"
+                t("voice.screenPicker.kind.window")
             } else {
-                "Экран"
+                t("voice.connectionInfo.source.screen")
             };
             ui.painter().text(
                 picture.center(),
@@ -514,16 +534,16 @@ fn options(
         .max_height(height)
         .show(ui, |ui| {
             let title = if setup.replacing {
-                "Системный звук"
+                t("voice.streamSettings.systemAudio")
             } else {
-                "Настройки трансляции"
+                t("voice.streamSettings.title")
             };
             ui.label(RichText::new(title).font(semibold(16.0)));
             ui_style::rule(ui);
             if !setup.replacing {
                 option_group(
                     ui,
-                    "Разрешение",
+                    t("voice.streamSettings.resolution"),
                     &mut config.resolution,
                     &[
                         (540, "540p"),
@@ -536,19 +556,22 @@ fn options(
                 );
                 option_group(
                     ui,
-                    "Частота кадров",
+                    t("voice.streamSettings.frameRate"),
                     &mut config.fps,
                     &[(30, "30"), (45, "45"), (60, "60")],
                 );
                 option_group(
                     ui,
-                    "Тип контента",
+                    t("voice.streamSettings.contentMode"),
                     &mut config.text,
-                    &[(false, "Игры"), (true, "Текст")],
+                    &[
+                        (false, t("voice.streamSettings.mode.gaming")),
+                        (true, t("voice.streamSettings.mode.text")),
+                    ],
                 );
                 option_group(
                     ui,
-                    "Кодек",
+                    t("voice.streamSettings.codec"),
                     &mut config.codec,
                     &[
                         (VideoCodec::VP9, "VP9"),
@@ -559,13 +582,16 @@ fn options(
                 let mut manual = config.bitrate.is_some();
                 option_group(
                     ui,
-                    "Битрейт",
+                    t("voice.streamSettings.bitrate"),
                     &mut manual,
-                    &[(false, "Авто"), (true, "Вручную")],
+                    &[
+                        (false, t("voice.streamSettings.auto")),
+                        (true, t("voice.streamSettings.custom")),
+                    ],
                 );
                 if manual {
                     let mut value = config.bitrate.unwrap_or(15);
-                    ui.add(egui::Slider::new(&mut value, 2..=30).suffix(" Мбит/с"));
+                    ui.add(egui::Slider::new(&mut value, 2..=30).suffix(t("native.mbps")));
                     config.bitrate = Some(value);
                 } else {
                     config.bitrate = None;
@@ -573,12 +599,12 @@ fn options(
             }
             ui.add_enabled(
                 monitor && audio_allowed,
-                egui::Checkbox::new(audio, "Системный звук"),
+                egui::Checkbox::new(audio, t("voice.streamSettings.systemAudio")),
             );
             let description = if monitor {
-                "Зрители слышат звук компьютера, кроме звуков Backspace."
+                t("native.shareAudioNote")
             } else {
-                "Системный звук доступен при выборе экрана."
+                t("native.screenAudioOnly")
             };
             ui.label(RichText::new(description).size(12.0).color(SECONDARY));
         });

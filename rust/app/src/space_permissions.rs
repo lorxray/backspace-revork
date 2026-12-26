@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{self, Button, ComboBox, Id, RichText, ScrollArea, TextEdit, Ui};
 use reqwest::Method;
 use serde::Deserialize;
@@ -32,55 +33,125 @@ enum Scope {
 }
 
 const PERMISSIONS: &[Permission] = &[
-    permission(0, "ADMINISTRATOR", "Администратор", Scope::Space),
-    permission(1, "VIEW_CHANNEL", "Просматривать канал", Scope::Channel),
-    permission(2, "MANAGE_CHANNELS", "Управлять каналами", Scope::Channel),
-    permission(3, "MANAGE_ROLES", "Управлять ролями", Scope::Space),
-    permission(4, "MANAGE_SPACE", "Управлять пространством", Scope::Space),
-    permission(5, "CREATE_INVITE", "Создавать приглашения", Scope::Channel),
-    permission(6, "KICK_MEMBERS", "Исключать участников", Scope::Space),
-    permission(7, "BAN_MEMBERS", "Блокировать участников", Scope::Space),
-    permission(10, "SEND_MESSAGES", "Отправлять сообщения", Scope::Channel),
+    permission(
+        0,
+        "ADMINISTRATOR",
+        "spaces.permissions.names.administrator",
+        Scope::Space,
+    ),
+    permission(
+        1,
+        "VIEW_CHANNEL",
+        "spaces.permissions.names.viewChannel",
+        Scope::Channel,
+    ),
+    permission(
+        2,
+        "MANAGE_CHANNELS",
+        "spaces.permissions.names.manageChannels",
+        Scope::Channel,
+    ),
+    permission(
+        3,
+        "MANAGE_ROLES",
+        "spaces.permissions.names.manageRoles",
+        Scope::Space,
+    ),
+    permission(
+        4,
+        "MANAGE_SPACE",
+        "spaces.permissions.names.manageSpace",
+        Scope::Space,
+    ),
+    permission(
+        5,
+        "CREATE_INVITE",
+        "spaces.permissions.names.createInvite",
+        Scope::Channel,
+    ),
+    permission(
+        6,
+        "KICK_MEMBERS",
+        "spaces.permissions.names.kickMembers",
+        Scope::Space,
+    ),
+    permission(
+        7,
+        "BAN_MEMBERS",
+        "spaces.permissions.names.banMembers",
+        Scope::Space,
+    ),
+    permission(
+        10,
+        "SEND_MESSAGES",
+        "spaces.permissions.names.sendMessages",
+        Scope::Channel,
+    ),
     permission(
         11,
         "MANAGE_MESSAGES",
-        "Управлять сообщениями",
+        "spaces.permissions.names.manageMessages",
         Scope::Channel,
     ),
-    permission(12, "ATTACH_FILES", "Прикреплять файлы", Scope::Channel),
-    permission(13, "READ_MESSAGE_HISTORY", "Читать историю", Scope::Channel),
-    permission(14, "ADD_REACTIONS", "Добавлять реакции", Scope::Channel),
+    permission(
+        12,
+        "ATTACH_FILES",
+        "spaces.permissions.names.attachFiles",
+        Scope::Channel,
+    ),
+    permission(
+        13,
+        "READ_MESSAGE_HISTORY",
+        "spaces.permissions.names.readMessageHistory",
+        Scope::Channel,
+    ),
+    permission(
+        14,
+        "ADD_REACTIONS",
+        "spaces.permissions.names.addReactions",
+        Scope::Channel,
+    ),
     permission(
         15,
         "MENTION_EVERYONE",
-        "Использовать массовые упоминания",
+        "spaces.permissions.names.mentionEveryone",
         Scope::Channel,
     ),
     permission(
         20,
         "CONNECT",
-        "Подключаться к голосовому каналу",
+        "spaces.permissions.names.connect",
         Scope::Voice,
     ),
-    permission(21, "SPEAK", "Говорить", Scope::Voice),
+    permission(21, "SPEAK", "spaces.permissions.names.speak", Scope::Voice),
     permission(
         22,
         "MUTE_MEMBERS",
-        "Выключать микрофоны участников",
+        "spaces.permissions.names.muteMembers",
         Scope::Voice,
     ),
     permission(
         23,
         "DEAFEN_MEMBERS",
-        "Отключать звук участникам",
+        "spaces.permissions.names.deafenMembers",
         Scope::Voice,
     ),
-    permission(24, "MOVE_MEMBERS", "Перемещать участников", Scope::Voice),
-    permission(25, "STREAM", "Запускать трансляцию", Scope::Voice),
+    permission(
+        24,
+        "MOVE_MEMBERS",
+        "spaces.permissions.names.moveMembers",
+        Scope::Voice,
+    ),
+    permission(
+        25,
+        "STREAM",
+        "spaces.permissions.names.stream",
+        Scope::Voice,
+    ),
     permission(
         26,
         "DISCONNECT_MEMBERS",
-        "Отключать участников",
+        "spaces.permissions.names.disconnectMembers",
         Scope::Voice,
     ),
 ];
@@ -302,7 +373,7 @@ impl OverrideKind {
     fn label(self) -> &'static str {
         match self {
             Self::Role => "Роль",
-            Self::Member => "Участник",
+            Self::Member => t("native.member"),
         }
     }
 }
@@ -625,7 +696,7 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
                     close = ui_style::icon_button(
                         ui,
                         Icon::Close,
-                        "Закрыть",
+                        t("common.actions.close"),
                         [26.0, 26.0],
                         !dialog.busy,
                     )
@@ -689,7 +760,7 @@ fn role_editor(ui: &mut Ui, dialog: &mut Dialog, access: &Access<'_>) -> Option<
             );
             ui.add_enabled(
                 can_create && !dialog.role_name.trim().is_empty(),
-                Button::new("Создать"),
+                Button::new(t("spaces.create.submit")),
             )
             .clicked()
         })
@@ -755,7 +826,7 @@ fn role_fields(ui: &mut Ui, draft: &mut RoleDraft, access: &Access<'_>) -> Optio
     ui.add_enabled(
         allowed && !everyone,
         TextEdit::singleline(&mut draft.name)
-            .hint_text("Название")
+            .hint_text(t("admin.invites.form.name"))
             .char_limit(100),
     );
     ui.add_enabled(
@@ -769,7 +840,10 @@ fn role_fields(ui: &mut Ui, draft: &mut RoleDraft, access: &Access<'_>) -> Optio
         let mut value = draft.permissions & permission.bit != 0;
         let editable = draft.original.is_some() && allowed && access.held & permission.bit != 0;
         if ui
-            .add_enabled(editable, egui::Checkbox::new(&mut value, permission.label))
+            .add_enabled(
+                editable,
+                egui::Checkbox::new(&mut value, t(permission.label)),
+            )
             .changed()
         {
             if value {
@@ -812,16 +886,16 @@ fn role_fields(ui: &mut Ui, draft: &mut RoleDraft, access: &Access<'_>) -> Optio
         if draft.confirming_delete {
             ui.label("Удалить роль и снять её со всех участников?");
             if ui
-                .button(RichText::new("Подтвердить удаление").color(DANGER))
+                .button(RichText::new(t("chat.message.actions.confirmDelete")).color(DANGER))
                 .clicked()
             {
                 return Some(Request::DeleteRole(draft.role.clone()));
             }
-            if ui.button("Отмена").clicked() {
+            if ui.button(t("common.actions.cancel")).clicked() {
                 draft.confirming_delete = false;
             }
         } else if ui
-            .button(RichText::new("Удалить роль").color(DANGER))
+            .button(RichText::new(t("spaces.roles.delete")).color(DANGER))
             .clicked()
         {
             draft.confirming_delete = true;
@@ -951,7 +1025,7 @@ fn override_fields(
                         }
                     });
             });
-            ui.label(permission.label);
+            ui.label(t(permission.label));
         });
         if choice != previous {
             draft.allow &= !permission.bit;
@@ -980,12 +1054,12 @@ fn override_fields(
         if draft.confirming_delete {
             ui.label("Удалить правило и вернуть разрешения по умолчанию?");
             if ui
-                .button(RichText::new("Подтвердить удаление").color(DANGER))
+                .button(RichText::new(t("chat.message.actions.confirmDelete")).color(DANGER))
                 .clicked()
             {
                 return Some(Request::DeleteOverride(entity.clone(), draft.clone()));
             }
-            if ui.button("Отмена").clicked() {
+            if ui.button(t("common.actions.cancel")).clicked() {
                 draft.confirming_delete = false;
             }
         } else if ui
@@ -1008,9 +1082,9 @@ enum Decision {
 impl Decision {
     fn label(self) -> &'static str {
         match self {
-            Self::Inherit => "По умолчанию",
-            Self::Allow => "Разрешить",
-            Self::Deny => "Запретить",
+            Self::Inherit => t("common.states.default"),
+            Self::Allow => t("spaces.permissions.tristate.allow"),
+            Self::Deny => t("spaces.permissions.tristate.deny"),
         }
     }
 }

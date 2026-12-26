@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use std::collections::{BTreeMap, HashMap};
 
 use eframe::egui::{self, Frame, Label, Margin, RichText, Ui};
@@ -254,7 +255,7 @@ impl App {
                 let author = message
                     .user
                     .as_ref()
-                    .map_or("Участник", display_name)
+                    .map_or(t("native.member"), display_name)
                     .to_owned();
                 self.message_actions.replies.insert(
                     (self.chat_kind, message.channel_id.clone()),
@@ -470,7 +471,7 @@ pub(crate) fn reply_composer(ui: &mut Ui, app: &mut App) -> bool {
                 ui.horizontal(|ui| {
                     let cancel = ui
                         .small_button("×")
-                        .on_hover_text("Отменить ответ")
+                        .on_hover_text(t("chat.composer.cancelReply"))
                         .clicked();
                     let text = format!("Ответ для {} · {}", draft.author, draft.preview);
                     ui.add(Label::new(RichText::new(text).color(SECONDARY)).truncate());
@@ -505,7 +506,7 @@ pub(crate) fn reply_quote(ui: &mut Ui, app: &App, message: &ChatMessage) -> Opti
         |(author, content)| {
             format!(
                 "{} · {}",
-                author.map_or("Участник", display_name),
+                author.map_or(t("native.member"), display_name),
                 preview(content),
             )
         },
@@ -583,7 +584,7 @@ pub(crate) fn reactions(ui: &mut Ui, app: &App, message: &ChatMessage) -> Option
                 {
                     let id = reaction.user_id.as_str();
                     let name = if Some(id) == viewer {
-                        "Вы"
+                        t("chat.message.reactions.you")
                     } else if app.chat_kind == ChatKind::Direct {
                         app.direct
                             .channels
@@ -651,7 +652,7 @@ pub(crate) fn row_menu(
                 action = Some(Action::ChooseReaction);
             }
         }
-        if !message.content.is_empty() && ui.button("Копировать текст").clicked() {
+        if !message.content.is_empty() && ui.button(t("chat.menu.copyText")).clicked() {
             ui.ctx().copy_text(message.content.clone());
             ui.close();
         }
@@ -659,13 +660,17 @@ pub(crate) fn row_menu(
             ui.ctx().copy_text(message.id.clone());
             ui.close();
         }
-        if access.reply && ui.button("Ответить").clicked() {
+        if access.reply && ui.button(t("common.actions.reply")).clicked() {
             action = Some(Action::Reply);
         }
         if access.edit && ui.button("Редактировать").clicked() {
             action = Some(Action::Edit);
         }
-        if access.delete && ui.button(RichText::new("Удалить").color(DANGER)).clicked() {
+        if access.delete
+            && ui
+                .button(RichText::new(t("chat.stickers.remove")).color(DANGER))
+                .clicked()
+        {
             action = Some(Action::Delete);
         }
         if action.is_some() {
@@ -705,11 +710,16 @@ pub(crate) fn row_menu(
         let mut target = button;
         for (allowed, icon, label, command) in [
             (access.edit, Icon::Edit, "Редактировать", Action::Edit),
-            (access.reply, Icon::Reply, "Ответить", Action::Reply),
+            (
+                access.reply,
+                Icon::Reply,
+                t("common.actions.reply"),
+                Action::Reply,
+            ),
             (
                 access.react,
                 Icon::Smile,
-                "Добавить реакцию",
+                t("common.actions.addReaction"),
                 Action::ChooseReaction,
             ),
         ] {
@@ -738,7 +748,11 @@ pub(crate) fn row_menu(
             }
         }
         affordance.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Действия с сообщением")
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                t("chat.message.actions.openMenu"),
+            )
         });
     }
     let secondary = ui.rect_contains_pointer(rect)
@@ -775,19 +789,21 @@ pub(crate) fn show_dialog(ctx: &egui::Context, app: &mut App) {
                             .desired_width(f32::INFINITY)
                             .desired_rows(5),
                     );
-                    "Сохранить"
+                    t("common.actions.save")
                 }
                 Mutation::Delete => {
                     ui.heading("Удалить сообщение?");
                     ui.label("Сообщение исчезнет из истории чата.");
-                    "Удалить"
+                    t("chat.stickers.remove")
                 }
             };
             if let Some(error) = &dialog.error {
                 ui.label(RichText::new(error).color(DANGER));
             }
             ui.horizontal(|ui| {
-                let cancel = ui.add_enabled(!busy, egui::Button::new("Отмена")).clicked();
+                let cancel = ui
+                    .add_enabled(!busy, egui::Button::new(t("chat.stickers.cancel")))
+                    .clicked();
                 let color = if matches!(dialog.mutation, Mutation::Delete) {
                     DANGER
                 } else {

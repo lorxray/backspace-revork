@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{
     self, Align, Color32, Frame, Layout, Margin, Popup, PopupCloseBehavior, RectAlign, RichText,
     ScrollArea, Sense, Stroke, Ui, UiBuilder, pos2, vec2,
@@ -81,10 +82,10 @@ pub(crate) enum Presence {
 impl Presence {
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Self::Online => "В сети",
-            Self::Idle => "Отошёл",
-            Self::Dnd => "Не беспокоить",
-            Self::Offline => "Не в сети",
+            Self::Online => t("common.states.online"),
+            Self::Idle => t("common.states.idle"),
+            Self::Dnd => t("common.states.doNotDisturb"),
+            Self::Offline => t("common.states.offline"),
         }
     }
 
@@ -206,17 +207,20 @@ fn groups(details: &SpaceDetails) -> Vec<Group<'_>> {
     let mut groups: Vec<Group<'_>> = Vec::new();
     for member in &details.members {
         let (key, heading, priority) = if member.user.status == Presence::Offline {
-            (GroupKey::Offline, "Не в сети", i32::MIN)
+            (GroupKey::Offline, t("common.states.offline"), i32::MIN)
         } else if member.user_id == details.owner_id {
             (
                 GroupKey::Owner,
-                details.owner_title.as_deref().unwrap_or("Владелец"),
+                details
+                    .owner_title
+                    .as_deref()
+                    .unwrap_or(t("dm.roster.owner")),
                 i32::MAX,
             )
         } else if let Some(role) = member.top_role() {
             (GroupKey::Role(&role.id), role.name.as_str(), role.position)
         } else {
-            (GroupKey::Online, "В сети", -1)
+            (GroupKey::Online, t("common.states.online"), -1)
         };
         if let Some(group) = groups.iter_mut().find(|group| group.key == key) {
             group.members.push(member);
@@ -245,7 +249,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
             if app.loading_space_details {
                 ui.spinner();
             } else {
-                ui.weak("Список участников недоступен");
+                ui.weak(t("native.membersUnavailable"));
             }
         });
         return;
@@ -291,9 +295,7 @@ pub(crate) fn render(ui: &mut Ui, app: &mut App) {
                                 crate::ui_style::Icon::Edit,
                                 if response.hovered() { TEXT } else { MUTED },
                             );
-                            edit_title = response
-                                .on_hover_text("Изменить название роли владельца")
-                                .clicked();
+                            edit_title = response.on_hover_text(t("native.editOwner")).clicked();
                         }
                     });
                     ui.add_space(5.0);
@@ -519,7 +521,12 @@ fn profile_details(
         .filter(|bio| !bio.trim().is_empty())
     {
         ui.separator();
-        ui.label(RichText::new("О СЕБЕ").size(11.0).strong().color(MUTED));
+        ui.label(
+            RichText::new(t("social.profile.aboutMe").to_uppercase())
+                .size(11.0)
+                .strong()
+                .color(MUTED),
+        );
         ScrollArea::vertical().max_height(120.0).show(ui, |ui| {
             ui.add(egui::Label::new(bio).wrap().selectable(true));
         });
@@ -543,7 +550,7 @@ fn profile_details(
         && ui
             .add_sized(
                 vec2(ui.available_width(), 32.0),
-                egui::Button::new("Написать"),
+                egui::Button::new(t("social.friend.message")),
             )
             .clicked();
     if contact {
@@ -554,7 +561,7 @@ fn profile_details(
         && ui
             .add_sized(
                 vec2(ui.available_width(), 31.0),
-                egui::Button::new("Управление участником"),
+                egui::Button::new(t("native.manageMember")),
             )
             .clicked()
     {
@@ -582,10 +589,10 @@ fn activity_label(app: &App, user: &User, origin: &url::Url) -> Option<String> {
         .find(|item| item.kind != "custom")
         .or_else(|| list.first())?;
     let title = match item.kind.as_str() {
-        "playing" => "Играет в ",
-        "listening" => "Слушает ",
-        "streaming" => "В эфире · ",
-        "watching" => "Смотрит ",
+        "playing" => t("native.game"),
+        "listening" => t("native.listening"),
+        "streaming" => t("native.live"),
+        "watching" => t("native.watching"),
         _ => "",
     };
     let detail = item
@@ -625,8 +632,12 @@ pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
                     if ui
                         .add(
                             egui::Button::new(
-                                RichText::new(format!("Участники · {}", users.len()))
-                                    .font(crate::ui::semibold(17.0)),
+                                RichText::new(format!(
+                                    "{} · {}",
+                                    t("common.labels.members"),
+                                    users.len()
+                                ))
+                                .font(crate::ui::semibold(17.0)),
                             )
                             .frame(false),
                         )
@@ -635,7 +646,9 @@ pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
                         manage = Some(group.id.clone());
                     }
                 } else {
-                    ui.label(RichText::new("Активность").font(crate::ui::semibold(20.0)));
+                    ui.label(
+                        RichText::new(t("social.activity.title")).font(crate::ui::semibold(20.0)),
+                    );
                 }
                 ui.add_space(12.0);
                 let mut rows = users
@@ -667,9 +680,13 @@ pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
                 rows.sort_by_cached_key(|(section, user, ..)| {
                     (*section, crate::ui::display_name(user).to_lowercase())
                 });
-                for (index, title) in ["СЕЙЧАС АКТИВНЫ", "В СЕТИ", "НЕ В СЕТИ"]
-                    .into_iter()
-                    .enumerate()
+                for (index, title) in [
+                    t("native.active"),
+                    t("common.states.online"),
+                    t("common.states.offline"),
+                ]
+                .into_iter()
+                .enumerate()
                 {
                     let count = rows
                         .iter()
@@ -760,7 +777,7 @@ pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
                                 if user.id != session.user.id
                                     && crate::ui_style::primary(
                                         ui,
-                                        "Написать сообщение",
+                                        t("social.profile.sendMessage"),
                                         !app.direct.opening,
                                     )
                                     .clicked()
@@ -772,7 +789,7 @@ pub(crate) fn direct(ui: &mut Ui, app: &mut App) {
                     }
                 }
                 if users.is_empty() && !app.direct.social.loading {
-                    ui.weak("Здесь будет видна активность друзей.");
+                    ui.weak(t("social.empty.activity"));
                 }
             });
         });

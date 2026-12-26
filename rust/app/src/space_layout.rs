@@ -1,5 +1,6 @@
 //! The primary session owns the saved rail. Preserve items for spaces that are
 //! temporarily offline, and resolve wire IDs only for presentation.
+use crate::i18n::t;
 use crate::{
     App, Update,
     api::{ApiError, Space, read_json},
@@ -221,11 +222,11 @@ fn space_menu(
 ) {
     ui.label("Папки");
     if parent.is_some() {
-        if ui.button("Убрать из папки").clicked() {
+        if ui.button(t("spaces.sidebar.folder.removeFrom")).clicked() {
             *change = Some(Change::Move(id.into(), None));
             ui.close();
         }
-    } else if ui.button("Создать папку").clicked() {
+    } else if ui.button(t("spaces.sidebar.folder.create")).clicked() {
         *change = Some(Change::New(id.into()));
         ui.close();
     }
@@ -275,11 +276,11 @@ fn folder_menu(ui: &mut Ui, folder: &Folder, change: &mut Option<Change>) {
         if ui.color_edit_button_srgb(&mut value).changed() {
             color = Some(format!("#{:02X}{:02X}{:02X}", value[0], value[1], value[2]));
         }
-        if ui.small_button("Сбросить").clicked() {
+        if ui.small_button(t("common.actions.reset")).clicked() {
             color = None;
         }
     });
-    if ui.button("Сохранить").clicked() {
+    if ui.button(t("common.actions.save")).clicked() {
         ui.data_mut(|d| d.remove::<(String, Option<String>)>(key));
         *change = Some(Change::Edit(folder.id.clone(), name, color));
         ui.close();

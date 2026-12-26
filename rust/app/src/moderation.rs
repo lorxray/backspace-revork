@@ -1,3 +1,4 @@
+use crate::i18n::t;
 use eframe::egui::{self, RichText, ScrollArea, TextEdit, Ui};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -137,8 +138,16 @@ pub(crate) fn member_controls(ui: &mut Ui, app: &App, member: &Member) -> Option
     )?;
     ui.spacing_mut().item_spacing.x = 18.;
     for (permission, label, action) in [
-        (BAN_MEMBERS, "Заблокировать", MemberAction::Ban),
-        (KICK_MEMBERS, "Исключить", MemberAction::Kick),
+        (
+            BAN_MEMBERS,
+            t("spaces.settings.members.ban"),
+            MemberAction::Ban,
+        ),
+        (
+            KICK_MEMBERS,
+            t("spaces.settings.members.kick"),
+            MemberAction::Kick,
+        ),
     ] {
         if access.allowed(permission)
             && ui
@@ -330,7 +339,7 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
                     close = ui_style::icon_button(
                         ui,
                         Icon::Close,
-                        "Закрыть",
+                        t("common.actions.close"),
                         [26.0, 26.0],
                         !state.busy,
                     )
@@ -359,13 +368,13 @@ pub(crate) fn render(ctx: &egui::Context, app: &mut App) {
                         );
                     }
                     ui.horizontal(|ui| {
-                        if ui.button("Назад").clicked() {
+                        if ui.button(t("common.navigation.back")).clicked() {
                             state.action = None;
                             state.error = None;
                         }
                         submit = ui_style::primary(
                             ui,
-                            "Подтвердить",
+                            t("common.actions.confirm"),
                             state.action.is_some() && !app.loading_space_details,
                         )
                         .clicked();
@@ -411,7 +420,7 @@ fn role_actions(
     if !capability.allowed(MANAGE_ROLES) {
         return;
     }
-    ui.label(RichText::new("Роли").font(semibold(14.0)));
+    ui.label(RichText::new(t("social.profile.roles")).font(semibold(14.0)));
     let mut roles: Vec<_> = details
         .roles
         .iter()
