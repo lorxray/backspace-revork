@@ -1,6 +1,6 @@
 {
   "name": "@backspace/desktop",
-  "version": "1.11.28",
+  "version": "1.12.1",
   "private": true,
   "license": "AGPL-3.0-only",
   "description": "Backspace",
@@ -14,8 +14,6 @@
   "scripts": {
     "build:ts": "tsc && node scripts/buildMicrophoneGatePreload.cjs && node scripts/buildPortableUpdaterHelper.cjs",
     "build:web-client": "node scripts/webClientBundle.cjs",
-    "build:tauri:assets": "pnpm run build:web-client && node scripts/stageTauriAssets.cjs",
-    "build:tauri": "pnpm run build:tauri:assets && cargo build --locked --release --manifest-path src-tauri/Cargo.toml",
     "dev": "pnpm run build:ts && pnpm run build:web-client && electron .",
     "build": "pnpm run build:ts && electron-builder",
     "build:portable": "pnpm run build:ts && corepack enable --install-directory node_modules/.bin pnpm && electron-builder --win portable --x64 --publish never",
@@ -25,6 +23,7 @@
     "test:watch": "vitest",
     "test:microphone-gate": "pnpm run build:ts && electron scripts/testMicrophoneGate.cjs",
     "test:screen-share-startup": "node scripts/testScreenShareStartup.cjs",
+    "test:windows-shortcut": "pnpm run build:ts && electron scripts/testPortableWindowsShortcut.cjs",
     "postinstall": "electron-rebuild -f -w uiohook-napi || node -e \"console.warn('[desktop] uiohook-napi native rebuild skipped - needs build tools (make, g++, python3). Only required to RUN the desktop app; the server, web client, and Docker image are unaffected.')\""
   },
   "dependencies": {
@@ -38,10 +37,10 @@
   "devDependencies": {
     "@electron/fuses": "^2.1.3",
     "@electron/rebuild": "^4.2.0",
-    "electron": "^43.7.5",
+    "electron": "^43.8.10",
     "electron-builder": "^26.15.3",
     "jsdom": "^28.1.0",
     "typescript": "^5.7.2",
-    "vitest": "^4.1.11"
+    "vitest": "^4.1.12"
   }
 }

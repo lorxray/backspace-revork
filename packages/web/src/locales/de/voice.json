@@ -129,10 +129,6 @@
     "chooseTitle": "Wähle, was du teilen möchtest",
     "chooseHint": "Dein Browser fragt dich, welchen Bildschirm, welches Fenster oder welchen Tab du teilen möchtest.",
     "chooseHintSystem": "Dein System fragt dich, welchen Bildschirm oder welches Fenster du teilen möchtest.",
-    "windowsPickerAudioHint": "Aktiviere im Windows-Dialog die Audiofreigabe, falls sie verfügbar ist.",
-    "windowsPickerNoAudio": "Windows hat nur Video bereitgestellt. Wähle die Quelle erneut aus, um verfügbares Audio zu teilen.",
-    "startWithoutAudio": "Ohne Systemaudio starten",
-    "replaceWithoutAudio": "Quelle ohne Systemaudio wechseln",
     "choose": "Auswählen",
     "chooseAgain": "Etwas anderes auswählen",
     "preview": "Vorschau",
@@ -185,7 +181,6 @@
     "electronMacAudioNote": "macOS 13+ benötigt die Berechtigung für Bildschirm- und Systemaudioaufnahmen",
     "electronLinuxAudioNote": "Linux benötigt PulseAudio-Kompatibilität; Backspace-Audio kann ebenfalls aufgenommen werden",
     "systemAudioNote": {
-      "windowsPickerMix": "Der geteilte Systemton kann auch den Backspace-Anruf enthalten.",
       "excluded": "Zuschauer hören den Ton deines Computers, aber nicht den Sprachchat und kein anderes Backspace-Audio.",
       "excludedMac": "Zuschauer hören den Ton deines Macs, aber nicht den Sprachchat und kein anderes Backspace-Audio. macOS fragt nach der Berechtigung für Bildschirm- und Systemaudioaufnahmen.",
       "includedWindows": "Diese Windows-Version teilt den gesamten Ton, auch den Sprachchat: Zuschauer hören ihre eigene Stimme. Unter Windows 11 wird das eigene Audio von Backspace ausgelassen.",

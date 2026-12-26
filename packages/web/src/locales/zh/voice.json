@@ -129,10 +129,6 @@
     "chooseTitle": "选择要共享的内容",
     "chooseHint": "您的浏览器将询问要共享哪个屏幕、窗口或标签页。",
     "chooseHintSystem": "您的系统将询问要共享哪个屏幕或窗口。",
-    "windowsPickerAudioHint": "如果 Windows 选择窗口提供共享音频选项，请将其启用。",
-    "windowsPickerNoAudio": "Windows 仅返回了视频。如有音频选项，请重新选择并启用它。",
-    "startWithoutAudio": "不共享系统音频并开始",
-    "replaceWithoutAudio": "不共享系统音频并切换来源",
     "choose": "选择",
     "chooseAgain": "选择其他内容",
     "preview": "预览",
@@ -185,7 +181,6 @@
     "electronMacAudioNote": "macOS 13+ 需要“屏幕与系统音频录制”权限",
     "electronLinuxAudioNote": "Linux 需要 PulseAudio 兼容性；Backspace 音频也可能会被捕获",
     "systemAudioNote": {
-      "windowsPickerMix": "共享的系统音频可能包含 Backspace 通话声音。",
       "excluded": "观看者能听到你电脑的声音，但听不到语音聊天和其他 Backspace 音频。",
       "excludedMac": "观看者能听到你 Mac 的声音，但听不到语音聊天和其他 Backspace 音频。macOS 会请求“屏幕与系统音频录制”权限。",
       "includedWindows": "此 Windows 版本会共享全部声音，包括语音聊天：观看者会听到自己的声音。在 Windows 11 上，Backspace 自身的音频会被排除。",

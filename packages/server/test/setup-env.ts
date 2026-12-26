@@ -12,6 +12,7 @@
 
 process.env.NODE_ENV = 'test';
 process.env.JWT_SECRET ??= 'test-only-jwt-secret-not-for-production-use!!';
+process.env.TRUSTED_PROXY_HOPS = '0';
 // A helper can reach getDb() without a DB mock. SQLite :memory: gives each
 // isolated test module graph its own database, instead of racing migrations
 // against other suites or opening the checkout's real data/backspace.db.

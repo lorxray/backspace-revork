@@ -129,10 +129,6 @@
     "chooseTitle": "Choose what to share",
     "chooseHint": "Your browser will ask which screen, window or tab to share.",
     "chooseHintSystem": "Your system will ask which screen or window to share.",
-    "windowsPickerAudioHint": "Enable audio in the Windows picker if the option is available.",
-    "windowsPickerNoAudio": "The Windows picker returned video only. Choose again to include audio if available.",
-    "startWithoutAudio": "Start without system audio",
-    "replaceWithoutAudio": "Switch without system audio",
     "choose": "Choose",
     "chooseAgain": "Choose something else",
     "preview": "Preview",
@@ -185,7 +181,6 @@
     "electronMacAudioNote": "macOS 13+ requires Screen & System Audio Recording permission",
     "electronLinuxAudioNote": "Linux requires PulseAudio compatibility; Backspace audio may also be captured",
     "systemAudioNote": {
-      "windowsPickerMix": "Shared system audio can include the Backspace call.",
       "excluded": "Viewers hear your computer's sound, but not the voice chat or other Backspace audio.",
       "excludedMac": "Viewers hear your Mac's sound, but not the voice chat or other Backspace audio. macOS asks for Screen & System Audio Recording permission.",
       "includedWindows": "This Windows version shares all sound, the voice chat included: viewers will hear their own voices. On Windows 11, Backspace's own audio is left out.",

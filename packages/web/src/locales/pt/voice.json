@@ -129,10 +129,6 @@
     "chooseTitle": "Escolha o que compartilhar",
     "chooseHint": "Seu navegador vai perguntar qual tela, janela ou aba compartilhar.",
     "chooseHintSystem": "Seu sistema vai perguntar qual tela ou janela compartilhar.",
-    "windowsPickerAudioHint": "Ative o áudio na janela de seleção do Windows se a opção estiver disponível.",
-    "windowsPickerNoAudio": "O Windows retornou apenas o vídeo. Selecione a fonte novamente para incluir o áudio, se disponível.",
-    "startWithoutAudio": "Iniciar sem áudio do sistema",
-    "replaceWithoutAudio": "Trocar fonte sem áudio do sistema",
     "choose": "Escolher",
     "chooseAgain": "Escolher outra coisa",
     "preview": "Pré-visualizar",
@@ -185,7 +181,6 @@
     "electronMacAudioNote": "O macOS 13+ exige a permissão de Gravação de Tela e Áudio do Sistema",
     "electronLinuxAudioNote": "O Linux exige compatibilidade com PulseAudio; o áudio do Backspace também pode ser capturado",
     "systemAudioNote": {
-      "windowsPickerMix": "O áudio do sistema compartilhado pode incluir o som da chamada no Backspace.",
       "excluded": "Os espectadores ouvem o som do seu computador, mas não o chat de voz nem outros áudios do Backspace.",
       "excludedMac": "Os espectadores ouvem o som do seu Mac, mas não o chat de voz nem outros áudios do Backspace. O macOS pede a permissão de Gravação de Tela e Áudio do Sistema.",
       "includedWindows": "Esta versão do Windows compartilha todo o som, inclusive o chat de voz: os espectadores vão ouvir a própria voz. No Windows 11, o áudio do próprio Backspace fica de fora.",

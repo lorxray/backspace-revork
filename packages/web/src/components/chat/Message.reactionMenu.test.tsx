@@ -311,8 +311,8 @@ describe('message action menu and text selection', () => {
     fireEvent.pointerDown(actions()[0]!, { button: 0 });
     expect(actions()).toHaveLength(1);
     fireEvent.click(actions()[0]!);
-    expect(screen.getByRole('button', { name: 'Copy Text' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Reply' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Copy Text' })).toBeTruthy();
+    expect(screen.getByRole('menuitem', { name: 'Reply' })).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '👍' }));
     expect(sent('reaction_add')).toHaveLength(1);
     expect(useContextMenuStore.getState().menu).toBeNull();

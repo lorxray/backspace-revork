@@ -1,6 +1,0 @@
-{
-  "identifier": "picker",
-  "description": "Connect to a Backspace instance from the bundled server picker.",
-  "windows": ["picker"],
-  "permissions": ["allow-saved-instance", "allow-connect-instance"]
-}

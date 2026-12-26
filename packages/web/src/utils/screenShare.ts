@@ -12,7 +12,7 @@ import { activate as activateHwOverdrive, deactivate as deactivateHwOverdrive } 
 import { useUIStore } from '../stores/uiStore';
 import { openScreenShareSetup } from '../stores/screenShareSetupStore';
 import i18n from '../i18n';
-import { isElectron, getElectronAPI, getTauriScreenShare } from '../platform/platform';
+import { isElectron, getElectronAPI } from '../platform/platform';
 import { acquireAppExcludedSystemAudio } from './systemAudioSource';
 import { getLastScreenShareSource, rememberScreenShareSource } from './lastScreenShareSource';
 import type { LastScreenShareSource } from './lastScreenShareSource';
@@ -440,13 +440,7 @@ export async function applyOverdrive(
 // Capture constraints — the one place that turns config into getDisplayMedia input
 // ---------------------------------------------------------------------------
 
-interface ScreenCaptureOptions extends DisplayMediaStreamOptions {
-  systemAudio?: 'include' | 'exclude';
-  windowAudio?: 'system' | 'exclude';
-}
-
-function buildCaptureConstraints(config: ScreenShareConfig, opts: ScreenShareBuildResult): ScreenCaptureOptions {
-  const tauri = getTauriScreenShare();
+function buildCaptureConstraints(config: ScreenShareConfig, opts: ScreenShareBuildResult): DisplayMediaStreamOptions {
   const video: MediaTrackConstraints = { frameRate: { ideal: opts.capture.frameRate } };
   // Native mode: no resolution constraint so the display captures at full size
   if (opts.capture.width > 0 && opts.capture.height > 0) {
@@ -455,20 +449,15 @@ function buildCaptureConstraints(config: ScreenShareConfig, opts: ScreenShareBui
   }
   return {
     video,
-    // WebView2 can return video only with audio constraints even when the
-    // user enables audio in the Windows picker. Request its default track.
-    audio: !config.shareAudio ? false : tauri ? true : {
+    audio: config.shareAudio ? {
+      // Request own-playback exclusion where supported; custom Electron picker needs 43.4+
       // @ts-ignore — restrictOwnAudio is not yet in all TS type definitions
       restrictOwnAudio: true,
       echoCancellation: false,
       noiseSuppression: false,
       autoGainControl: false,
       channelCount: 2,
-    },
-    ...(tauri && {
-      systemAudio: config.shareAudio ? 'include' : 'exclude',
-      windowAudio: config.shareAudio ? 'system' : 'exclude',
-    }),
+    } : false,
   };
 }
 
@@ -506,7 +495,7 @@ export async function stageScreenCapture(): Promise<MediaStream> {
   try {
     // Where the desktop app can build the system audio without Backspace's own
     // playback, that track stands in for the loopback one.
-    const ownFree = config.shareAudio && !getTauriScreenShare() ? await acquireAppExcludedSystemAudio() : null;
+    const ownFree = config.shareAudio ? await acquireAppExcludedSystemAudio() : null;
     let stream: MediaStream;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia(

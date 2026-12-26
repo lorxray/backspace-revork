@@ -25,7 +25,6 @@ export type SystemAudioNoteKey =
   | 'includedMac'
   | 'includedLinux'
   | 'unavailableMac'
-  | 'windowsPickerMix'
   | 'legacyWindows'
   | 'legacyMac'
   | 'legacyLinux'
@@ -44,7 +43,6 @@ export const SYSTEM_AUDIO_NOTE_I18N_KEYS = {
   includedMac: 'voice:streamSettings.systemAudioNote.includedMac',
   includedLinux: 'voice:streamSettings.systemAudioNote.includedLinux',
   unavailableMac: 'voice:streamSettings.systemAudioNote.unavailableMac',
-  windowsPickerMix: 'voice:streamSettings.systemAudioNote.windowsPickerMix',
   legacyWindows: 'voice:streamSettings.electronWindowsAudioNote',
   legacyMac: 'voice:streamSettings.electronMacAudioNote',
   legacyLinux: 'voice:streamSettings.electronLinuxAudioNote',

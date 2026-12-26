@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { ConnectionState } from 'livekit-client';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { getElectronAPI, getTauriScreenShare, isElectron, isElectronMac } from '../../platform/platform';
+import { getElectronAPI, isElectron, isElectronMac } from '../../platform/platform';
 import { useVoiceStore } from '../../stores/voiceStore';
 import {
   useScreenShareSetupStore, beginScreenShareStart, finishScreenShareStart,
@@ -88,8 +88,6 @@ export function ScreenShareSetup() {
 
   const api = getElectronAPI();
   const electron = isElectron();
-  const tauriCapture = getTauriScreenShare();
-  const tauri = tauriCapture !== null;
 
   // Who picks: null until the desktop answered (or immediately 'app' where it can't be asked)
   const [pickerMode, setPickerMode] = useState<'app' | 'system' | null>(null);
@@ -110,7 +108,6 @@ export function ScreenShareSetup() {
   // Staged capture (all platforms)
   const [staged, setStaged] = useState<MediaStream | null>(null);
   const [stagedShareAudio, setStagedShareAudio] = useState<boolean>(config.shareAudio);
-  const [stagedAudioTrack, setStagedAudioTrack] = useState<MediaStreamTrack | null>(null);
   const [staging, setStaging] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<SetupError>(null);
@@ -162,8 +159,7 @@ export function ScreenShareSetup() {
     if (stagedRef.current && stagedRef.current !== next) stopStagedCapture(stagedRef.current);
     stagedRef.current = next;
     setStaged(next);
-    if (tauri) setStagedAudioTrack(next?.getAudioTracks().find(track => track.readyState === 'live') ?? null);
-  }, [tauri]);
+  }, []);
 
   /**
    * Capture via getDisplayMedia and hold the result as the staged preview.
@@ -367,14 +363,6 @@ export function ScreenShareSetup() {
     return () => track.removeEventListener('ended', onEnded);
   }, [staged, replaceStaged]);
 
-  useEffect(() => {
-    if (!stagedAudioTrack) return;
-    const onEnded = () => setStagedAudioTrack(track => (track === stagedAudioTrack ? null : track));
-    stagedAudioTrack.addEventListener('ended', onEnded);
-    if (stagedAudioTrack.readyState !== 'live') onEnded();
-    return () => stagedAudioTrack.removeEventListener('ended', onEnded);
-  }, [stagedAudioTrack]);
-
   // Quality changes reach the staged track immediately (local only, no renegotiation)
   useEffect(() => {
     if (!staged) return;
@@ -429,16 +417,10 @@ export function ScreenShareSetup() {
   }, [isOpen, settingsOpen, handleClose]);
   useEffect(() => () => stopStagedCapture(stagedRef.current), []);
 
-  const handleStart = useCallback(async (confirmedWithoutAudio = false) => {
+  const handleStart = useCallback(async () => {
     const stream = stagedRef.current;
     const room = getActiveRoom();
     if (!stream || !room || (replacing && sourceRoomRef.current !== room)) { setError(replacing ? 'replaceFailed' : 'startFailed'); return; }
-    // The audio track may end after the user has seen the preview.
-    if (tauri && !confirmedWithoutAudio && useVoiceStore.getState().screenShareConfig.shareAudio
-      && !stream.getAudioTracks().some(track => track.readyState === 'live')) {
-      setStagedAudioTrack(null);
-      return;
-    }
     if (!beginScreenShareStart()) return;
     const generation = stageGenerationRef.current;
     let abandoned = false;
@@ -454,7 +436,7 @@ export function ScreenShareSetup() {
     try {
       ok = await (replacing ? replaceScreenShareSource : publishScreenShare)(room, stream, {
         sourceId: selectedId,
-        pickerMode: tauri ? 'system' : pickerMode,
+        pickerMode,
         source: sources.find((source) => source.id === selectedId) ?? null,
         isCurrent,
       });
@@ -466,7 +448,6 @@ export function ScreenShareSetup() {
       // publishScreenShare stopped the tracks on failure
       stagedRef.current = null;
       setStaged(null);
-      setStagedAudioTrack(null);
       setSelectedId(null);
       setStarting(false);
       if (generation === stageGenerationRef.current) setError(replacing ? 'replaceFailed' : 'startFailed');
@@ -476,10 +457,9 @@ export function ScreenShareSetup() {
     // Ownership moved to LiveKit: do not stop the tracks on close
     stagedRef.current = null;
     setStaged(null);
-    setStagedAudioTrack(null);
     setStarting(false);
     close();
-  }, [close, selectedId, pickerMode, sources, replacing, tauri]);
+  }, [close, selectedId, pickerMode, sources, replacing]);
 
   const screens = useMemo(() => sources.filter((s) => s.isScreen), [sources]);
   const windows = useMemo(() => {
@@ -498,14 +478,13 @@ export function ScreenShareSetup() {
   // held back). Turning it on is too where the desktop app can add loopback
   // audio to the running share; elsewhere audio comes only with a new pick.
   const audioNeedsRepick = !!staged && config.shareAudio && !stagedShareAudio
-    && (tauri ? !stagedAudioTrack : !canAddScreenShareAudioLater(selectedId, pickerMode));
-  const tauriAudioMissing = tauri && !!staged && config.shareAudio && !stagedAudioTrack;
-  const tauriOwnAudioExcluded = tauriCapture?.canRequestOwnAudioExclusion === true && config.shareAudio
-    && (stagedAudioTrack?.getSettings() as (MediaTrackSettings & { restrictOwnAudio?: boolean }) | undefined)?.restrictOwnAudio === true;
+    && !canAddScreenShareAudioLater(selectedId, pickerMode);
   const canStart = !!staged && !staging && !starting;
-  const chooseHint = tauri || systemPicker
-    ? t('voice:screenPicker.chooseHintSystem')
-    : !electron ? t('voice:screenPicker.chooseHint') : null;
+  const chooseHint = !electron
+    ? t('voice:screenPicker.chooseHint')
+    : systemPicker
+      ? t('voice:screenPicker.chooseHintSystem')
+      : null;
   const stageNow = () => void stage();
   const stagedSource = sources.find((s) => s.id === selectedId) ?? null;
   // Only a source we picked ourselves has a name and a kind we can trust.
@@ -672,15 +651,8 @@ export function ScreenShareSetup() {
                         {stagedName && (
                           <div className="text-[13px] font-semibold text-white truncate mt-0.5">{stagedName}</div>
                         )}
-                        {tauriAudioMissing && stagedShareAudio ? (
-                          <div className="text-[11px] text-accent-amber/90 mt-0.5" role="status">
-                            {t('voice:screenPicker.windowsPickerNoAudio')}
-                          </div>
-                        ) : audioNeedsRepick && (
+                        {audioNeedsRepick && (
                           <div className="text-[11px] text-accent-amber/90 mt-0.5">{t('voice:screenPicker.audioNeedsRepick')}</div>
-                        )}
-                        {tauriOwnAudioExcluded && (
-                          <div className="text-[11px] text-txt-primary mt-0.5">{t('voice:streamSettings.systemAudioNote.excluded')}</div>
                         )}
                       </div>
                       <button
@@ -713,11 +685,6 @@ export function ScreenShareSetup() {
                       <div className="text-[17px] font-bold text-txt-primary mt-1">{t('voice:screenPicker.chooseTitle')}</div>
                       {chooseHint && (
                         <div className="text-[13px] text-txt-tertiary max-w-md mt-1">{chooseHint}</div>
-                      )}
-                      {tauri && config.shareAudio && (
-                        <div className="text-[13px] text-txt-tertiary max-w-md mt-1">
-                          {t('voice:screenPicker.windowsPickerAudioHint')} {t('voice:streamSettings.systemAudioNote.windowsPickerMix')}
-                        </div>
                       )}
                     </div>
                     <button
@@ -818,13 +785,11 @@ export function ScreenShareSetup() {
               {t('common:actions.cancel')}
             </button>
             <button
-              onClick={() => void handleStart(tauriAudioMissing)}
+              onClick={() => void handleStart()}
               disabled={!canStart}
               className="px-4 py-1.5 bg-accent-primary hover:bg-accent-primary-hover text-white text-sm font-semibold rounded-full transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
             >
-              {t(tauriAudioMissing
-                ? (replacing ? 'voice:screenPicker.replaceWithoutAudio' : 'voice:screenPicker.startWithoutAudio')
-                : (replacing ? 'voice:screenPicker.replace' : 'voice:screenPicker.start'))}
+              {t(replacing ? 'voice:screenPicker.replace' : 'voice:screenPicker.start')}
             </button>
           </div>
         </div>
